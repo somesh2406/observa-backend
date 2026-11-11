@@ -32,7 +32,11 @@ where shown; the rate-limit service and one-shot jobs have no Compose health che
 
 The integrated Compose environment overrides the sample config to use authenticated mode,
 binds ingestion to `0.0.0.0:8080` inside the private Compose network, and connects it to
-`redis-tenant:6379`. The host only reaches ingestion through Envoy on loopback port `8443`.
+`redis-tenant:6379`. It uses the Compose-specific
+`OBSERVA_COMPOSE_TENANT_RATE_LIMIT_REDIS_ADDRESS` override so the host-side
+`OBSERVA_TENANT_RATE_LIMIT_REDIS_ADDRESS=127.0.0.1:6380` in `.env.example` cannot accidentally
+make the container connect to itself. The host only reaches ingestion through Envoy on loopback
+port `8443`.
 
 The `make test-integration` smoke test checks both health endpoints and verifies that an event
 request without a JWT receives `401`. It does not verify successful publishing with a valid JWT.

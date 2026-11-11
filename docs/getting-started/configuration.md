@@ -70,3 +70,12 @@ than by the ingestion `Config` struct: `OBSERVA_JWT_ISSUER`, `OBSERVA_JWT_AUDIEN
 `OBSERVA_EDGE_RATE_LIMIT_REQUESTS`, `OBSERVA_EDGE_RATE_LIMIT_UNIT`,
 `OBSERVA_GATEWAY_HOST`, `OBSERVA_GATEWAY_TLS_CERT_FILE`, and
 `OBSERVA_GATEWAY_TLS_KEY_FILE`. See `.env.example` and `deploy/local/docker-compose.yml`.
+
+
+## Compose-specific Redis address
+
+The `OBSERVA_TENANT_RATE_LIMIT_REDIS_ADDRESS` value in `.env.example` is the host-side address
+used when running the Go service directly on the host (`127.0.0.1:6380`). The integrated Compose
+stack must use Docker service DNS instead. It reads
+`OBSERVA_COMPOSE_TENANT_RATE_LIMIT_REDIS_ADDRESS`, which defaults to `redis-tenant:6379`.
+Do not set the host-loopback address as the Compose container's Redis endpoint.

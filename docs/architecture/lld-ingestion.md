@@ -31,7 +31,7 @@ Routes are registered in `services/ingestion/internal/ingestion/router.go:9-24`:
 
 - `POST /v1/events` — event ingestion.
 - `GET /health/live` — process liveness.
-- `GET /health/ready` — Kafka connectivity readiness.
+- `GET /health/ready` — Kafka and tenant-quota Redis connectivity readiness.
 
 The event handler performs these operations in order
 (`services/ingestion/internal/ingestion/handler.go:69-169`):

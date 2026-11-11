@@ -17,6 +17,7 @@ import (
 // Errors mean the quota could not be checked reliably; callers must fail closed.
 type Limiter interface {
 	Allow(ctx context.Context, tenantID string) (bool, error)
+	Ready(ctx context.Context) error
 }
 
 // RedisOptions configures the shared Redis-backed tenant quota.
@@ -103,6 +104,16 @@ func NewRedisLimiter(o RedisOptions) (*RedisLimiter, error) {
 		requests: o.Requests,
 		window:   o.Window,
 	}, nil
+}
+
+// Ready verifies that the shared quota store is reachable. Readiness must
+// reflect Redis availability because ingestion fails closed when quota checks
+// cannot be completed.
+func (l *RedisLimiter) Ready(ctx context.Context) error {
+	if l == nil || l.client == nil {
+		return errors.New("Redis limiter is not initialized")
+	}
+	return l.client.Ping(ctx).Err()
 }
 
 func (l *RedisLimiter) Allow(ctx context.Context, tenantID string) (bool, error) {

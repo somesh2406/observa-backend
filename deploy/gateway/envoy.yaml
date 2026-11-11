@@ -35,7 +35,13 @@ static_resources:
                               path: "/v1/events",
                               headers: [{ name: ":method", exact_match: POST }],
                             }
-                          route: { cluster: ingestion, timeout: 15s }
+                          route:
+                            cluster: ingestion
+                            timeout: 15s
+                            rate_limits:
+                              - actions:
+                                  - generic_key:
+                                      descriptor_value: ingestion
                         - match: { prefix: "/health/" }
                           route: { cluster: ingestion, timeout: 3s }
                         - match: { prefix: "/" }

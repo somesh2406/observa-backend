@@ -1,0 +1,19 @@
+# Repository metadata and local development state
+.git
+.env
+.env.*
+!.env.example
+
+# Local private material; runtime bind mounts are unaffected
+**/*.key
+**/tls.key
+
+# Generated artifacts and local tooling
+**/node_modules
+**/vendor
+**/coverage.out
+**/*.test
+**/bin
+**/dist
+**/.venv
+**/__pycache__

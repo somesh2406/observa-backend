@@ -4,7 +4,7 @@ kind: KafkaTopicCatalogue
 defaults:
   cleanupPolicy: delete
   compressionType: producer
-  maxMessageBytes: 1048576
+  maxMessageBytes: 2097152
 
 environments:
   local:

@@ -63,6 +63,14 @@ func (h *Handler) ready(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "not_ready", "Kafka is not currently reachable")
 		return
 	}
+	if h.limiter == nil {
+		writeError(w, http.StatusServiceUnavailable, "not_ready", "Tenant rate limiter is not configured")
+		return
+	}
+	if err := h.limiter.Ready(ctx); err != nil {
+		writeError(w, http.StatusServiceUnavailable, "not_ready", "Tenant rate limiter is not currently reachable")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ready"})
 }
 

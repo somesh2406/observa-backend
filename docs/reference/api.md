@@ -53,7 +53,7 @@ are not assigned the handler's JSON error codes.
 | Method | Path | Success behavior |
 |---|---|---|
 | `GET` | `/health/live` | `200` with `{"status":"live"}`; does not check Kafka. |
-| `GET` | `/health/ready` | `200` with `{"status":"ready"}` only when Kafka `Ping` succeeds; otherwise `503 not_ready`. |
+| `GET` | `/health/ready` | `200` with `{"status":"ready"}` only when Kafka and tenant-quota Redis are reachable; otherwise `503 not_ready`. |
 
 Routes: `services/ingestion/internal/ingestion/router.go:17-23`.
 Readiness response: `services/ingestion/internal/ingestion/handler.go:58-67`.

@@ -6,7 +6,7 @@ WORKDIR /src
 
 RUN apk add --no-cache ca-certificates git
 
-COPY go.work go.work.sum ./
+COPY go.work ./
 COPY libs/eventcontract ./libs/eventcontract
 COPY services/ingestion ./services/ingestion
 

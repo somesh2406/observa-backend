@@ -13,7 +13,7 @@ Use Envoy as the single public HTTP ingress. The production configuration uses E
 
 Envoy validates the JWT on `POST /v1/events`, overwrites `X-Observa-Tenant` and `X-Observa-Source` from the verified `tenant_id` and `source_id` claims, and applies the shared coarse rate limit before forwarding requests. TLS is terminated at Envoy. Health routing is separate from the JWT-protected event route.
 
-The ingestion handler remains responsible for request size checks, CloudEvents contract validation, requiring the forwarded tenant/source identity in authenticated mode, and applying tenant-specific business quotas. A memory limiter is available for local development; a Redis-backed fixed-window counter allows production ingestion replicas to share tenant quotas. Configure the ingestion Service/network policy so untrusted callers cannot bypass Envoy; the identity headers are trusted only because they come through the controlled gateway network path.
+The ingestion handler remains responsible for request size checks, CloudEvents contract validation, requiring the forwarded tenant/source identity in authenticated mode, and applying tenant-specific business quotas. The current bootstrap always uses a Redis-backed fixed-window counter so ingestion replicas share tenant quotas; no in-memory limiter is implemented. Configure the ingestion Service/network policy so untrusted callers cannot bypass Envoy; the identity headers are trusted only because they come through the controlled gateway network path.
 
 The Kafka record key is `tenantID:sourceID` without a session ID and `tenantID:sourceID:sessionID` when the event includes `data.context.session_id`. The event ID is not part of the key, preserving same-session partition affinity.
 

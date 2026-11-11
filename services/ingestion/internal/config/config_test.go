@@ -51,8 +51,8 @@ func TestAllowsGatewayAuthenticatedProductionMode(t *testing.T) {
 func TestRejectsUnauthenticatedModeOnNonLoopbackAddress(t *testing.T) {
 	content := strings.Replace(validConfig, `"127.0.0.1:8080"`, `"0.0.0.0:8080"`, 1)
 	_, err := Load(writeConfig(t, content))
-	if err == nil || !strings.Contains(err.Error(), "loopback") {
-		t.Fatalf("expected loopback guard, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "127.0.0.1 or ::1") {
+		t.Fatalf("expected explicit loopback IP guard, got %v", err)
 	}
 }
 
@@ -127,10 +127,10 @@ func TestRejectsSASLPlainWithoutTLS(t *testing.T) {
 	}
 }
 
-func TestRejectsUnknownTenantRateLimitBackend(t *testing.T) {
-	content := strings.TrimSuffix(validConfig, "}") + `,"tenant_rate_limit":{"backend":"unknown","requests":10,"window":"1m"}}`
+func TestRejectsUnknownTenantRateLimitConfigurationFields(t *testing.T) {
+	content := strings.TrimSuffix(validConfig, "}") + `,"tenant_rate_limit":{"backend":"unknown"}}`
 	_, err := Load(writeConfig(t, content))
-	if err == nil || !strings.Contains(err.Error(), "backend must be memory or redis") {
-		t.Fatalf("expected rate limiter backend validation error, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "tenant_rate_limit") || !strings.Contains(err.Error(), "backend") {
+		t.Fatalf("expected strict tenant rate-limit configuration decoding error, got %v", err)
 	}
 }

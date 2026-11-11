@@ -23,6 +23,7 @@ services:
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: "0"
       KAFKA_LOG_DIRS: "/var/lib/kafka/data"
+      KAFKA_MESSAGE_MAX_BYTES: "2097152"
       CLUSTER_ID: "Mk3OEYBSD3T24uRHDjUIWw"
     volumes:
       - observa_kafka_data:/var/lib/kafka/data

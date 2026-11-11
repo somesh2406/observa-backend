@@ -35,9 +35,13 @@ const validEvent = `{"specversion":"1.0","id":"test-event-1","source":"https://b
 const validSessionEvent = `{"specversion":"1.0","id":"test-event-2","source":"https://bank.example/app","type":"com.observa.user_action","time":"2026-10-16T10:30:12.450Z","datacontenttype":"application/json","dataschema":"https://somesh2406.github.io/observa-event-contracts/schemas/event-data-v1.schema.json","data":{"event_name":"loan.submit","context":{"session_id":"sess-1"}}}`
 
 func testHandler(p *fakePublisher, max int64) http.Handler {
+	return testHandlerWithLimiter(p, max, &fakeLimiter{allowed: true})
+}
+
+func testHandlerWithLimiter(p *fakePublisher, max int64, limiter *fakeLimiter) http.Handler {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
 	router := chi.NewRouter()
-	NewHandler(p, Identity{TenantID: "tenant-test", SourceID: "source-test"}, true, nil, max, time.Second, logger).Register(router)
+	NewHandler(p, Identity{TenantID: "tenant-test", SourceID: "source-test"}, true, limiter, max, time.Second, logger).Register(router)
 	return router
 }
 
@@ -128,6 +132,28 @@ func TestReadyReturnsUnavailableWhenKafkaPingFails(t *testing.T) {
 	}
 }
 
+func TestReadyReturnsUnavailableWhenTenantLimiterPingFails(t *testing.T) {
+	p := &fakePublisher{}
+	limiter := &fakeLimiter{allowed: true, readyErr: errors.New("redis unavailable")}
+	req := httptest.NewRequest(http.MethodGet, "/health/ready", nil)
+	rr := httptest.NewRecorder()
+	testHandlerWithLimiter(p, 1024, limiter).ServeHTTP(rr, req)
+	if rr.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestReadySucceedsWhenKafkaAndTenantLimiterAreAvailable(t *testing.T) {
+	p := &fakePublisher{}
+	limiter := &fakeLimiter{allowed: true}
+	req := httptest.NewRequest(http.MethodGet, "/health/ready", nil)
+	rr := httptest.NewRecorder()
+	testHandlerWithLimiter(p, 1024, limiter).ServeHTTP(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+	}
+}
+
 func TestLivenessDoesNotRequireKafka(t *testing.T) {
 	p := &fakePublisher{readyErr: errors.New("broker unavailable")}
 	req := httptest.NewRequest(http.MethodGet, "/health/live", nil)
@@ -173,7 +199,7 @@ func TestGatewayIdentityAndSessionIDReachPublisher(t *testing.T) {
 	p := &fakePublisher{}
 	router := chi.NewRouter()
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
-	NewHandler(p, Identity{}, false, nil, 1024*1024, time.Second, logger).Register(router)
+	NewHandler(p, Identity{}, false, &fakeLimiter{allowed: true}, 1024*1024, time.Second, logger).Register(router)
 	req := httptest.NewRequest(http.MethodPost, "/v1/events", strings.NewReader(validSessionEvent))
 	req.Header.Set("Content-Type", "application/cloudevents+json")
 	req.Header.Set("X-Observa-Tenant", "tenant-from-jwt")
@@ -189,9 +215,10 @@ func TestGatewayIdentityAndSessionIDReachPublisher(t *testing.T) {
 }
 
 type fakeLimiter struct {
-	calls   int
-	allowed bool
-	err     error
+	calls    int
+	allowed  bool
+	err      error
+	readyErr error
 }
 
 func (f *fakeLimiter) Allow(
@@ -200,6 +227,40 @@ func (f *fakeLimiter) Allow(
 ) (bool, error) {
 	f.calls++
 	return f.allowed, f.err
+}
+
+func (f *fakeLimiter) Ready(context.Context) error {
+	return f.readyErr
+}
+
+func TestTenantLimiterUnavailableFailsClosed(t *testing.T) {
+	p := &fakePublisher{}
+	limiter := &fakeLimiter{err: errors.New("redis unavailable")}
+	req := httptest.NewRequest(http.MethodPost, "/v1/events", strings.NewReader(validEvent))
+	req.Header.Set("Content-Type", "application/cloudevents+json")
+	rr := httptest.NewRecorder()
+	testHandlerWithLimiter(p, 1024*1024, limiter).ServeHTTP(rr, req)
+	if rr.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	if p.calls != 0 {
+		t.Fatal("publisher called when tenant quota could not be checked")
+	}
+}
+
+func TestTenantQuotaExceededDoesNotPublish(t *testing.T) {
+	p := &fakePublisher{}
+	limiter := &fakeLimiter{allowed: false}
+	req := httptest.NewRequest(http.MethodPost, "/v1/events", strings.NewReader(validEvent))
+	req.Header.Set("Content-Type", "application/cloudevents+json")
+	rr := httptest.NewRecorder()
+	testHandlerWithLimiter(p, 1024*1024, limiter).ServeHTTP(rr, req)
+	if rr.Code != http.StatusTooManyRequests {
+		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
+	}
+	if p.calls != 0 {
+		t.Fatal("publisher called after tenant quota was exceeded")
+	}
 }
 
 func TestTenantLimiterRunsAfterEventValidation(t *testing.T) {

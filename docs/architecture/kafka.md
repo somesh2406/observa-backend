@@ -3,7 +3,7 @@
 ## Provisioned topics
 
 The topic catalogue is `deploy/local/kafka/topics.yaml`. It defines common defaults:
-`cleanup.policy=delete`, `compression.type=producer`, and `max.message.bytes=1048576`
+`cleanup.policy=delete`, `compression.type=producer`, and `max.message.bytes=2097152`
 (lines 4-7). `LoadCatalogue` also sets `min.insync.replicas`, `retention.ms`, and
 `retention.bytes` from each environment's values
 (`services/ingestion/internal/kafkatopics/catalogue.go:124-136`).

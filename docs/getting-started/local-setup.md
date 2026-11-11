@@ -48,8 +48,10 @@ curl --insecure --fail https://127.0.0.1:8443/health/ready
 make test-integration
 ```
 
-Liveness returns `200` without checking Kafka. Readiness returns `200` only when the Kafka
-producer's `Ping` succeeds (`services/ingestion/internal/ingestion/handler.go:58-67`).
+Liveness returns `200` without checking dependencies. Readiness returns `200` only when both
+the Kafka producer and tenant-quota Redis are reachable. The Compose stack uses the internal
+Redis service address `redis-tenant:6379`; the `127.0.0.1:6380` address in `.env.example` is for
+running the Go process directly on the host.
 The integration script checks both endpoints and verifies that an event request without a JWT
 returns `401` (`scripts/test-integration.sh:29-34`). It does not verify a valid-token publish.
 

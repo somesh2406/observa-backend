@@ -69,4 +69,3 @@ The ADR's stated edge fail-open posture does not match the checked-in plain-Envo
 `failure_mode_deny: true` makes the external rate-limit filter fail closed
 (`deploy/gateway/envoy.yaml:68-77`). The repository does not include production Redis deployment
 manifests, so the two-instance production topology is not established by this source tree.
-

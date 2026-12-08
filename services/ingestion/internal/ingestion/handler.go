@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/observa-platform/observa/libs/eventcontract"
+	"github.com/observa-platform/observa/services/ingestion/internal/evidence"
 	"github.com/observa-platform/observa/services/ingestion/internal/publisher"
 	"github.com/observa-platform/observa/services/ingestion/internal/ratelimit"
 )
@@ -33,6 +34,7 @@ type Handler struct {
 	maxBodyBytes         int64
 	publishTimeout       time.Duration
 	logger               *slog.Logger
+	evidenceStore        evidence.Store
 	now                  func() time.Time
 	newID                func() (string, error)
 }
@@ -55,6 +57,9 @@ func NewHandler(p publisher.EventPublisher, identity Identity, allowUnauthentica
 	}
 }
 
+// SetEvidenceStore wires the durable raw-evidence sink before the HTTP server starts.
+func (h *Handler) SetEvidenceStore(store evidence.Store) { h.evidenceStore = store }
+
 func (h *Handler) ready(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
@@ -65,6 +70,15 @@ func (h *Handler) ready(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.limiter == nil {
 		writeError(w, http.StatusServiceUnavailable, "not_ready", "Tenant rate limiter is not configured")
+		return
+	}
+	if h.evidenceStore == nil {
+		writeError(w, http.StatusServiceUnavailable, "not_ready", "Raw evidence storage is not configured")
+		return
+	}
+	if err := h.evidenceStore.Ready(ctx); err != nil {
+		h.logger.Error("raw evidence storage readiness check failed", "error", err)
+		writeError(w, http.StatusServiceUnavailable, "not_ready", "Raw evidence storage is not currently reachable")
 		return
 	}
 	if err := h.limiter.Ready(ctx); err != nil {
@@ -108,6 +122,15 @@ func (h *Handler) ingest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	h.logger.Info("resolving ingestion identity",
+		"request_id", r.Header.Get("X-Request-Id"),
+		"allow_unauthenticated", h.allowUnauthenticated,
+		"configured_tenant_present", strings.TrimSpace(h.identity.TenantID) != "",
+		"configured_source_present", strings.TrimSpace(h.identity.SourceID) != "",
+		"tenant_header_present", strings.TrimSpace(r.Header.Get("X-Observa-Tenant")) != "",
+		"source_header_present", strings.TrimSpace(r.Header.Get("X-Observa-Source")) != "",
+	)
+
 	// Tenant identity is resolved only after parsing the CloudEvent. In production,
 	// these headers must be overwritten from validated JWT claims by Envoy and the
 	// ingestion Service must only be reachable from the gateway network path.
@@ -121,6 +144,11 @@ func (h *Handler) ingest(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusUnauthorized, "missing_trusted_identity", "Verified tenant and source identity are required")
 			return
 		}
+	} else {
+		h.logger.Info("using configured development identity",
+			"tenant_id_configured", h.identity.TenantID != "",
+			"source_id_configured", h.identity.SourceID != "",
+		)
 	}
 
 	if h.limiter == nil {
@@ -152,16 +180,35 @@ func (h *Handler) ingest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	receivedAt := h.now().UTC()
-	ctx, cancel := context.WithTimeout(r.Context(), h.publishTimeout)
-	defer cancel()
 
 	sessionID := ""
 	if event.Data.Context != nil && event.Data.Context.SessionID != nil {
 		sessionID = *event.Data.Context.SessionID
 	}
-	// This handler returns 202 only after broker confirmation. Because delivery is
-	// at-least-once, consumers outside this service must deduplicate by event.id.
-	if err := h.publisher.Publish(ctx, identity.TenantID, identity.SourceID, requestID, receivedAt, sessionID, body); err != nil {
+	// Persist the exact accepted request bytes before publishing to Kafka. The
+	// object key is unique per ingestion attempt; Kafka carries the immutable
+	// object reference and digest as trusted headers.
+	if h.evidenceStore == nil {
+		h.logger.Error("raw evidence storage is not configured")
+		writeError(w, http.StatusServiceUnavailable, "evidence_storage_unavailable", "Raw event evidence could not be persisted")
+		return
+	}
+	evidenceCtx, cancelEvidence := context.WithTimeout(r.Context(), h.publishTimeout)
+	evidenceRef, err := h.evidenceStore.Put(evidenceCtx, identity.TenantID, identity.SourceID, requestID, body)
+	cancelEvidence()
+	if err != nil {
+		h.logger.Error("raw event evidence persistence failed", "ingestion_id", requestID, "event_id", event.ID, "error", err)
+		writeError(w, http.StatusServiceUnavailable, "evidence_persistence_failed", "Raw event evidence could not be durably stored")
+		return
+	}
+	kafkaEvidence := publisher.EvidenceReference{Bucket: evidenceRef.Bucket, Key: evidenceRef.Key, VersionID: evidenceRef.VersionID, SHA256: evidenceRef.SHA256, Size: evidenceRef.Size}
+
+	// This handler returns 202 only after evidence persistence and broker
+	// confirmation. Because Kafka delivery is at-least-once, downstream consumers
+	// must still deduplicate by CloudEvents event.id.
+	publishCtx, cancelPublish := context.WithTimeout(r.Context(), h.publishTimeout)
+	defer cancelPublish()
+	if err := h.publisher.Publish(publishCtx, identity.TenantID, identity.SourceID, requestID, receivedAt, sessionID, body, kafkaEvidence); err != nil {
 		h.logger.Warn("event publication unconfirmed", "ingestion_id", requestID, "event_id", event.ID, "error", err)
 		writeError(w, http.StatusServiceUnavailable, "publication_unconfirmed", "Event publication was not confirmed; retry with the same event id")
 		return

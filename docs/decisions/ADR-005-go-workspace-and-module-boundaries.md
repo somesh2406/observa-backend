@@ -21,7 +21,7 @@ Kafka remains the runtime boundary between ingestion and the future processing s
 
 ## Consequences
 
-- `go.work` includes `libs/eventcontract` and `services/ingestion`.
+- `go.work` includes `libs/eventcontract`, `services/ingestion`, and `services/processing-consumer`.
 - Each module has its own `go.mod` and toolchain target.
 - The root Makefile runs tests/vet across all workspace modules.
 - CI must eventually test each module both in the workspace and with workspace overrides disabled, with the shared module version/replacement policy made explicit.
@@ -30,7 +30,8 @@ Kafka remains the runtime boundary between ingestion and the future processing s
 
 ## Implementation notes
 
-The workspace includes `./libs/eventcontract` and `./services/ingestion`
-(`go.work:1-8`). The ingestion module uses a local `replace` for the shared event-contract module
-(`services/ingestion/go.mod:53-56`).
+The workspace includes `./libs/eventcontract`, `./services/ingestion`, and
+`./services/processing-consumer` (`go.work:1-9`). Both service modules use a local `replace`
+for the shared event-contract module
+(`services/ingestion/go.mod:53-56`; `services/processing-consumer/go.mod:10`).
 

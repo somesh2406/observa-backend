@@ -18,8 +18,8 @@
   },
   "development": {
     "allow_unauthenticated": true,
-    "tenant_id": "tenant-local-dev",
-    "source_id": "source-local-dev"
+    "tenant_id": "tenant-local-test",
+    "source_id": "source-local-test"
   },
   "kafka": {
     "brokers": ["127.0.0.1:9092"],
@@ -47,5 +47,14 @@
     "redis_db": 0,
     "redis_tls": false,
     "dial_timeout": "2s"
+  },
+  "evidence_storage": {
+    "enabled": true,
+    "endpoint": "http://127.0.0.1:9000",
+    "region": "us-east-1",
+    "bucket": "observa-raw-evidence",
+    "access_key_env": "OBSERVA_RUSTFS_ACCESS_KEY",
+    "secret_key_env": "OBSERVA_RUSTFS_SECRET_KEY",
+    "request_timeout": "5s"
   }
 }

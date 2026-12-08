@@ -16,6 +16,24 @@
 The limiter tests are Redis integration tests and skip unless `OBSERVA_TEST_REDIS_ADDR` is set.
 There is no in-memory limiter implementation.
 
+## Raw evidence storage coverage
+
+The ingestion raw-evidence implementation adds:
+
+- `services/ingestion/internal/evidence/s3_test.go` — S3-compatible request signing, exact body bytes,
+  unique key layout, version ID capture, and object-store error handling.
+- Handler tests proving that evidence persistence failure prevents Kafka publication, the original
+  request bytes are preserved, the versioned evidence reference reaches Kafka, and readiness fails
+  when the evidence store is unavailable.
+- Publisher tests for complete evidence-header propagation and rejection of partial references.
+- Processing-consumer tests for evidence-reference completeness, Kafka value digest/size matching,
+  additive Iceberg schema fields, and permanent classification of malformed references.
+- Configuration tests for enabled raw evidence storage.
+
+The Docker-backed end-to-end path still needs to be exercised against the configured RustFS version
+and a valid authenticated event. The local stack's bucket initializer creates a separate versioned,
+COMPLIANCE-locked raw-evidence bucket and configures lifecycle expiry after the configured retention.
+
 ## Commands
 
 ```sh

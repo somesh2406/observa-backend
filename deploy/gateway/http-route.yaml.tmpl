@@ -18,3 +18,25 @@ spec:
           port: 8080
       timeouts:
         request: 15s
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /v1/applications/
+          method: GET
+        - path:
+            type: PathPrefix
+            value: /v1/sessions/
+          method: GET
+        - path:
+            type: PathPrefix
+            value: /v1/users/
+          method: GET
+        - path:
+            type: PathPrefix
+            value: /v1/events/
+          method: GET
+      backendRefs:
+        - name: observa-query-api
+          port: 8082
+      timeouts:
+        request: 15s

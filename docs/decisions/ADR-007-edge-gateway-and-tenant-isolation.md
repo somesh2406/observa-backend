@@ -1,4 +1,4 @@
-# ADR-006: Envoy edge gateway and tenant isolation
+# ADR-007: Envoy edge gateway and tenant isolation
 
 - **Status:** Accepted for the current ingestion increment
 - **Date:** 2026-10-27
@@ -38,3 +38,13 @@ unauthenticated development mode is disabled (`services/ingestion/internal/inges
 The current bootstrap always constructs a Redis tenant limiter; there is no in-memory mode
 (`services/ingestion/internal/platform/bootstrap/build.go:81-106`).
 
+
+
+## Implementation follow-up — downstream services
+
+The out-of-scope list above describes the edge/tenant-isolation increment when this ADR was
+accepted; it is not a statement about the current repository. The gateway remains responsible for
+TLS, JWT validation, trusted identity headers, and the shared edge limit. The current repository
+also includes raw-evidence persistence in ingestion and a separate processing consumer with Iceberg
+and ClickHouse storage. Those downstream components do not change the gateway trust boundary. See
+[system HLD](../architecture/hld.md) and [processing consumer LLD](../architecture/processing-consumer-lld.md).

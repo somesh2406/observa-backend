@@ -14,8 +14,9 @@ func TestRunCleansUpWhenServerFailsToStart(t *testing.T) {
 		server:          &http.Server{Addr: "bad address", Handler: http.NewServeMux()},
 		logger:          slog.New(slog.NewTextHandler(io.Discard, nil)),
 		shutdownTimeout: time.Second,
-		cleanup: func() {
+		cleanup: func() error {
 			cleaned = true
+			return nil
 		},
 	}
 	err := app.Run()
@@ -29,7 +30,10 @@ func TestRunCleansUpWhenServerFailsToStart(t *testing.T) {
 
 func TestCloseResourcesIsIdempotent(t *testing.T) {
 	calls := 0
-	app := &Application{cleanup: func() { calls++ }}
+	app := &Application{cleanup: func() error {
+		calls++
+		return nil
+	}}
 	app.closeResources()
 	app.closeResources()
 	if calls != 1 {

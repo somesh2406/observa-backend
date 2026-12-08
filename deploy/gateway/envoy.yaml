@@ -13,13 +13,31 @@ static_resources:
               "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext
               common_tls_context:
                 tls_certificates:
-                  - certificate_chain: { filename: /etc/envoy/certs/tls.crt }
-                    private_key: { filename: /etc/envoy/certs/tls.key }
+                  - certificate_chain:
+                      filename: /etc/envoy/certs/tls.crt
+                    private_key:
+                      filename: /etc/envoy/certs/tls.key
           filters:
             - name: envoy.filters.network.http_connection_manager
               typed_config:
                 "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
-                stat_prefix: observa_ingestion
+                stat_prefix: observa_edge
+                access_log:
+                  - name: envoy.access_loggers.stdout
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.access_loggers.stream.v3.StdoutAccessLog
+                      log_format:
+                        json_format:
+                          start_time: "%START_TIME%"
+                          method: "%REQ(:METHOD)%"
+                          path: "%REQ(:PATH)%"
+                          response_code: "%RESPONSE_CODE%"
+                          response_flags: "%RESPONSE_FLAGS%"
+                          response_code_details: "%RESPONSE_CODE_DETAILS%"
+                          upstream_cluster: "%UPSTREAM_CLUSTER%"
+                          upstream_host: "%UPSTREAM_HOST%"
+                          duration_ms: "%DURATION%"
+                          request_id: "%REQ(X-REQUEST-ID)%"
                 codec_type: AUTO
                 use_remote_address: true
                 normalize_path: true
@@ -27,9 +45,64 @@ static_resources:
                 route_config:
                   name: observa_routes
                   virtual_hosts:
-                    - name: observa_ingestion
+                    - name: observa_api
                       domains: ["*"]
+                      typed_per_filter_config:
+                        envoy.filters.http.cors:
+                          "@type": type.googleapis.com/envoy.extensions.filters.http.cors.v3.CorsPolicy
+                          allow_origin_string_match:
+                            - exact: "${OBSERVA_CORS_ALLOWED_ORIGIN}"
+                          allow_methods: "GET, POST, PUT, PATCH, DELETE, OPTIONS"
+                          allow_headers: "authorization,content-type,x-request-id"
+                          expose_headers: "x-request-id"
+                          max_age: "86400"
+                          allow_credentials: false
+                          forward_not_matching_preflights: false
                       routes:
+                        # - match:
+                        #     prefix: "/v1/"
+                        #     headers:
+                        #       - name: ":method"
+                        #         exact_match: OPTIONS
+                        #       - name: origin
+                        #         present_match: true
+                        #       - name: access-control-request-method
+                        #         present_match: true
+                        #   route:
+                        #     cluster: query_api
+                        #     timeout: 3s
+                        # - match: { prefix: "/v1/applications/" }
+                        #   route:
+                        #     cluster: query_api
+                        #     timeout: 15s
+                        #     rate_limits:
+                        #       - actions:
+                        #           - generic_key:
+                        #               descriptor_value: query
+                        # - match: { prefix: "/v1/sessions/" }
+                        #   route:
+                        #     cluster: query_api
+                        #     timeout: 15s
+                        #     rate_limits:
+                        #       - actions:
+                        #           - generic_key:
+                        #               descriptor_value: query
+                        # - match: { prefix: "/v1/users/" }
+                        #   route:
+                        #     cluster: query_api
+                        #     timeout: 15s
+                        #     rate_limits:
+                        #       - actions:
+                        #           - generic_key:
+                        #               descriptor_value: query
+                        # - match: { prefix: "/v1/events/" }
+                        #   route:
+                        #     cluster: query_api
+                        #     timeout: 15s
+                        #     rate_limits:
+                        #       - actions:
+                        #           - generic_key:
+                        #               descriptor_value: query
                         - match:
                             {
                               path: "/v1/events",
@@ -47,30 +120,34 @@ static_resources:
                         - match: { prefix: "/" }
                           direct_response: { status: 404 }
                 http_filters:
-                  - name: envoy.filters.http.jwt_authn
-                    typed_config:
-                      "@type": type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.JwtAuthentication
-                      providers:
-                        observa:
-                          issuer: "${OBSERVA_JWT_ISSUER}"
-                          audiences: ["${OBSERVA_JWT_AUDIENCE}"]
-                          forward: false
-                          remote_jwks:
-                            http_uri:
-                              uri: "${OBSERVA_JWKS_URL}"
-                              cluster: jwks_cluster
-                              timeout: 3s
-                            cache_duration: 300s
-                          claim_to_headers:
-                            - header_name: x-observa-tenant
-                              claim_name: tenant_id
-                            - header_name: x-observa-source
-                              claim_name: source_id
-                      rules:
-                        - match: { path: "/v1/events" }
-                          requires: { provider_name: observa }
-                        - match: { prefix: "/" }
-                          requires: { allow_missing: {} }
+                  # - name: envoy.filters.http.cors
+                  #   typed_config:
+                  #     "@type": type.googleapis.com/envoy.extensions.filters.http.cors.v3.Cors
+                  # - name: envoy.filters.http.jwt_authn
+                  #   typed_config:
+                  #     "@type": type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.JwtAuthentication
+                  #     bypass_cors_preflight: true
+                  #     providers:
+                  #       observa:
+                  #         issuer: "${OBSERVA_JWT_ISSUER}"
+                  #         audiences: ["${OBSERVA_JWT_AUDIENCE}"]
+                  #         forward: false
+                  #         remote_jwks:
+                  #           http_uri:
+                  #             uri: "${OBSERVA_JWKS_URL}"
+                  #             cluster: jwks_cluster
+                  #             timeout: 3s
+                  #           cache_duration: 300s
+                  #         claim_to_headers:
+                  #           - header_name: x-observa-tenant
+                  #             claim_name: tenant_id
+                  #           - header_name: x-observa-source
+                  #             claim_name: source_id
+                  #     rules:
+                  #       - match: { prefix: "/v1/" }
+                  #         requires: { provider_name: observa }
+                  #       - match: { prefix: "/" }
+                  #         requires: { allow_missing: {} }
                   - name: envoy.filters.http.rate_limit
                     typed_config:
                       "@type": type.googleapis.com/envoy.extensions.filters.http.ratelimit.v3.RateLimit
@@ -79,7 +156,7 @@ static_resources:
                       rate_limit_service:
                         grpc_service:
                           envoy_grpc: { cluster_name: rate_limit_cluster }
-                          timeout: 0.25s
+                          timeout: 5s
                         transport_api_version: V3
                   - name: envoy.filters.http.router
                     typed_config:
@@ -89,6 +166,13 @@ static_resources:
       type: STRICT_DNS
       connect_timeout: 2s
       lb_policy: ROUND_ROBIN
+      health_checks:
+        - timeout: 2s
+          interval: 5s
+          unhealthy_threshold: 3
+          healthy_threshold: 2
+          http_health_check:
+            path: "/health/ready"
       load_assignment:
         cluster_name: ingestion
         endpoints:
@@ -96,6 +180,24 @@ static_resources:
               - endpoint:
                   address:
                     socket_address: { address: ingestion, port_value: 8080 }
+    # - name: query_api
+    #   type: STRICT_DNS
+    #   connect_timeout: 2s
+    #   lb_policy: ROUND_ROBIN
+    #   health_checks:
+    #     - timeout: 2s
+    #       interval: 5s
+    #       unhealthy_threshold: 3
+    #       healthy_threshold: 2
+    #       http_health_check:
+    #         path: "/health/ready"
+    #   load_assignment:
+    #     cluster_name: query_api
+    #     endpoints:
+    #       - lb_endpoints:
+    #           - endpoint:
+    #               address:
+    #                 socket_address: { address: query-api, port_value: 8082 }
     - name: rate_limit_cluster
       type: STRICT_DNS
       connect_timeout: 1s
@@ -108,27 +210,32 @@ static_resources:
               - endpoint:
                   address:
                     socket_address: { address: ratelimit, port_value: 8081 }
-    - name: jwks_cluster
-      type: STRICT_DNS
-      connect_timeout: 2s
-      lb_policy: ROUND_ROBIN
-      load_assignment:
-        cluster_name: jwks_cluster
-        endpoints:
-          - lb_endpoints:
-              - endpoint:
-                  address:
-                    socket_address:
-                      address: "${OBSERVA_JWKS_HOST}"
-                      port_value: ${OBSERVA_JWKS_PORT}
-      transport_socket:
-        name: envoy.transport_sockets.tls
-        typed_config:
-          "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
-          sni: "${OBSERVA_JWKS_HOST}"
-          common_tls_context:
-            validation_context:
-              trusted_ca: { filename: /etc/ssl/certs/ca-certificates.crt }
+    # - name: jwks_cluster
+    #   type: STRICT_DNS
+    #   dns_lookup_family: V4_ONLY
+    #   connect_timeout: 2s
+    #   lb_policy: ROUND_ROBIN
+    #   load_assignment:
+    #     cluster_name: jwks_cluster
+    #     endpoints:
+    #       - lb_endpoints:
+    #           - endpoint:
+    #               address:
+    #                 socket_address:
+    #                   address: "${OBSERVA_JWKS_HOST}"
+    #                   port_value: ${OBSERVA_JWKS_PORT}
+    #   transport_socket:
+    #     name: envoy.transport_sockets.tls
+    #     typed_config:
+    #       "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+    #       sni: "${OBSERVA_JWKS_HOST}" # Server Name Indication
+    #       common_tls_context:
+    #         validation_context:
+    #           trusted_ca: { filename: /etc/ssl/certs/ca-certificates.crt }
+    #           match_typed_subject_alt_names:
+    #             - san_type: DNS
+    #               matcher:
+    #                 exact: "${OBSERVA_JWKS_HOST}"
 admin:
   access_log_path: /dev/null
   address:

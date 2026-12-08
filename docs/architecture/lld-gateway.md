@@ -15,7 +15,7 @@
 - `deploy/gateway/envoy.yaml` — complete plain-Envoy listener, routes, filters, and clusters.
 - `deploy/gateway/gatewayclass.yaml` — Envoy Gateway controller class.
 - `deploy/gateway/gateway.yaml.tmpl` — HTTPS Gateway listener and TLS Secret reference.
-- `deploy/gateway/http-route.yaml.tmpl` — event POST route to the ingestion Service.
+- `deploy/gateway/http-route.yaml.tmpl` — event POST route to ingestion and GET activity/detail routes to the query API.
 - `deploy/gateway/health-route.yaml.tmpl` — health path route.
 - `deploy/gateway/security-policy.yaml.tmpl` — JWT provider and claim-to-header mapping.
 - `deploy/gateway/backend-traffic-policy.yaml.tmpl` — shared global rate-limit policy.
@@ -24,10 +24,10 @@
 ## Local plain-Envoy request path
 
 `envoy.yaml` listens on `0.0.0.0:8443` and terminates TLS using mounted certificate/key files
-(lines 5-17). It routes `POST /v1/events` to the `ingestion:8080` cluster and `/health/` to the
-same backend; other paths receive `404` (lines 27-42).
+(lines 5-17). It routes `POST /v1/events` to `ingestion:8080`, application/session/user/event-detail GET paths to
+`query-api:8082`, and `/health/` to ingestion; other paths receive `404`.
 
-The JWT filter protects `/v1/events`, validates issuer, audience, and remote JWKS, and maps
+The JWT filter protects all `/v1/` routes, validates issuer, audience, and remote JWKS, and maps
 `tenant_id` and `source_id` claims to `x-observa-tenant` and `x-observa-source` headers
 (lines 43-67). The configuration sets `forward: false`, so the bearer token is not forwarded
 upstream. Health paths allow missing JWTs.
@@ -39,8 +39,10 @@ from the rendered runtime volume and uses `redis-edge`
 
 ## Gateway API resources
 
-The `HTTPRoute` for `/v1/events` matches POST and targets service `observa-ingestion` port
-`8080` (`http-route.yaml.tmpl:1-21`). The separate health route matches `/health/`
+The `HTTPRoute` sends `POST /v1/events` to service `observa-ingestion:8080` and activity/detail GET
+routes to service `observa-query-api:8082` (`http-route.yaml.tmpl`). Both are covered by the same
+`SecurityPolicy`, which maps the verified tenant claim. The query API Service/Deployment must be
+provided by the application deployment; this repository does not include Kubernetes workloads. The separate health route matches `/health/`
 (`health-route.yaml.tmpl:1-18`). `SecurityPolicy` maps verified JWT claims to the same identity
 headers (`security-policy.yaml.tmpl:10-22`). `BackendTrafficPolicy` configures a shared global
 rate limit (`backend-traffic-policy.yaml.tmpl:10-16`).
@@ -49,18 +51,16 @@ rate limit (`backend-traffic-policy.yaml.tmpl:10-16`).
 
 Local Compose passes `OBSERVA_JWT_ISSUER`, `OBSERVA_JWT_AUDIENCE`, `OBSERVA_JWKS_URL`,
 `OBSERVA_JWKS_HOST`, and `OBSERVA_JWKS_PORT` to Envoy
-(`deploy/local/docker-compose.yml:181-191`). The edge rate limit is rendered from
+(`deploy/local/docker-compose.yml:233-238`). The edge rate limit is rendered from
 `OBSERVA_EDGE_RATE_LIMIT_REQUESTS` and `OBSERVA_EDGE_RATE_LIMIT_UNIT`
 (`deploy/local/docker-compose.yml:58-68`; `deploy/local/rate-limit/config.yaml.tmpl:1-8`).
 TLS file paths are mounted from `OBSERVA_GATEWAY_TLS_CERT_FILE` and
-`OBSERVA_GATEWAY_TLS_KEY_FILE` (`deploy/local/docker-compose.yml:192-198`).
+`OBSERVA_GATEWAY_TLS_KEY_FILE` (`deploy/local/docker-compose.yml:239-242`).
 
 ## Error behavior
 
 The plain-Envoy rate-limit filter denies when its rate-limit service fails because
-`failure_mode_deny` is true (`deploy/gateway/envoy.yaml:68-77`). JWT validation failures are
-handled at the gateway; the ingestion handler does not receive those requests. The ingestion
-handler independently rejects missing trusted identity headers in authenticated mode.
+`failure_mode_deny` is true (`deploy/gateway/envoy.yaml:68-77`). JWT validation failures are handled at the gateway. Ingestion independently rejects missing tenant/source identity; the query API independently rejects a missing tenant identity.
 
 ## Testing evidence
 

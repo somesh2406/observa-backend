@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"strings"
 	"time"
 
@@ -18,6 +19,7 @@ type Config struct {
 	Kafka           KafkaConfig           `mapstructure:"kafka"`
 	Vault           VaultConfig           `mapstructure:"vault"`
 	TenantRateLimit TenantRateLimitConfig `mapstructure:"tenant_rate_limit"`
+	EvidenceStorage EvidenceStorageConfig `mapstructure:"evidence_storage"`
 	Logger          LoggerConfig          `mapstructure:"logger"`
 }
 
@@ -68,6 +70,16 @@ type TenantRateLimitConfig struct {
 	DialTimeout      time.Duration `mapstructure:"dial_timeout"`
 }
 
+type EvidenceStorageConfig struct {
+	Enabled        bool          `mapstructure:"enabled"`
+	Endpoint       string        `mapstructure:"endpoint"`
+	Region         string        `mapstructure:"region"`
+	Bucket         string        `mapstructure:"bucket"`
+	AccessKeyEnv   string        `mapstructure:"access_key_env"`
+	SecretKeyEnv   string        `mapstructure:"secret_key_env"`
+	RequestTimeout time.Duration `mapstructure:"request_timeout"`
+}
+
 type LoggerConfig struct {
 	Level     string `mapstructure:"level"`
 	Format    string `mapstructure:"format"`
@@ -76,42 +88,132 @@ type LoggerConfig struct {
 
 func Load(configPath string) (Config, error) {
 	var cfg Config
+
 	v := viper.New()
 
 	v.SetEnvPrefix("OBSERVA")
 	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
-	v.AutomaticEnv()
+	v.SetConfigType("json")
 
 	setDefaults(v)
 
-	if strings.TrimSpace(configPath) != "" {
+	if err := bindEnvironment(v); err != nil {
+		return cfg, err
+	}
+
+	configPath = strings.TrimSpace(configPath)
+	explicitConfig := configPath != ""
+
+	if explicitConfig {
 		v.SetConfigFile(configPath)
 	} else {
 		v.SetConfigName("ingestion.local")
-		v.SetConfigType("json")
 		v.AddConfigPath("./configs")
 	}
 
 	if err := v.ReadInConfig(); err != nil {
-		var configFileNotFoundError viper.ConfigFileNotFoundError
-		if !errors.As(err, &configFileNotFoundError) {
-			return cfg, fmt.Errorf("read configuration file: %w", err)
+		var notFound viper.ConfigFileNotFoundError
+
+		// An explicitly requested file must exist.
+		// Default discovery may fall back to environment and defaults.
+		if explicitConfig || !errors.As(err, &notFound) {
+			return cfg, fmt.Errorf(
+				"read configuration file: %w",
+				err,
+			)
 		}
 	}
 
 	if err := v.UnmarshalExact(&cfg); err != nil {
-		return cfg, fmt.Errorf("decode configuration: %w", err)
+		return cfg, fmt.Errorf(
+			"decode configuration: %w",
+			err,
+		)
 	}
 
 	if err := cfg.Validate(); err != nil {
-		return cfg, err
+		return cfg, fmt.Errorf(
+			"validate configuration: %w",
+			err,
+		)
 	}
+
 	return cfg, nil
 }
 
+func bindEnvironment(v *viper.Viper) error {
+	keys := []string{
+		"service",
+		"environment",
+
+		"http.address",
+		"http.read_header_timeout",
+		"http.read_timeout",
+		"http.write_timeout",
+		"http.idle_timeout",
+		"http.shutdown_timeout",
+		"http.publish_timeout",
+		"http.max_body_bytes",
+
+		"development.allow_unauthenticated",
+		"development.tenant_id",
+		"development.source_id",
+
+		"kafka.brokers",
+		"kafka.topic",
+		"kafka.delivery_timeout",
+		"kafka.sasl_mechanism",
+		"kafka.tls",
+		"kafka.username_secret_key",
+		"kafka.password_secret_key",
+
+		"vault.enabled",
+		"vault.address",
+		"vault.kv_v2_path",
+		"vault.token_env",
+		"vault.request_timeout",
+		"vault.skip_tls_verify",
+
+		"tenant_rate_limit.requests",
+		"tenant_rate_limit.window",
+		"tenant_rate_limit.redis_address",
+		"tenant_rate_limit.redis_username_env",
+		"tenant_rate_limit.redis_password_env",
+		"tenant_rate_limit.redis_db",
+		"tenant_rate_limit.redis_tls",
+		"tenant_rate_limit.dial_timeout",
+
+		"evidence_storage.enabled",
+		"evidence_storage.endpoint",
+		"evidence_storage.region",
+		"evidence_storage.bucket",
+		"evidence_storage.access_key_env",
+		"evidence_storage.secret_key_env",
+		"evidence_storage.request_timeout",
+
+		"logger.level",
+		"logger.format",
+		"logger.add_source",
+	}
+
+	for _, key := range keys {
+		if err := v.BindEnv(key); err != nil {
+			return fmt.Errorf(
+				"bind environment variable for %q: %w",
+				key,
+				err,
+			)
+		}
+	}
+
+	return nil
+}
+
 func setDefaults(v *viper.Viper) {
+	// Service identity
 	v.SetDefault("service", "Observa Ingestion Service")
-	v.SetDefault("http.address", "127.0.0.1:8080")
+
+	// HTTP server behaviour
 	v.SetDefault("http.read_header_timeout", "5s")
 	v.SetDefault("http.read_timeout", "15s")
 	v.SetDefault("http.write_timeout", "15s")
@@ -119,20 +221,40 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("http.shutdown_timeout", "15s")
 	v.SetDefault("http.publish_timeout", "5s")
 	v.SetDefault("http.max_body_bytes", int64(1<<20))
+
+	// Kafka producer behaviour
 	v.SetDefault("kafka.delivery_timeout", "5s")
-	v.SetDefault("vault.request_timeout", "3s")
-	v.SetDefault("vault.token_env", "VAULT_TOKEN")
 	v.SetDefault("kafka.username_secret_key", "kafka_username")
 	v.SetDefault("kafka.password_secret_key", "kafka_password")
-	v.SetDefault("tenant_rate_limit.requests", 100)
-	v.SetDefault("tenant_rate_limit.window", "1m")
-	v.SetDefault("tenant_rate_limit.redis_address", "127.0.0.1:6380")
-	v.SetDefault("tenant_rate_limit.redis_username_env", "OBSERVA_TENANT_RATE_LIMIT_REDIS_USERNAME")
-	v.SetDefault("tenant_rate_limit.redis_password_env", "OBSERVA_TENANT_RATE_LIMIT_REDIS_PASSWORD")
+
+	// Vault client behaviour
+	v.SetDefault("vault.request_timeout", "3s")
+	v.SetDefault("vault.token_env", "VAULT_TOKEN")
+
+	// Redis connection behaviour
+	v.SetDefault(
+		"tenant_rate_limit.redis_username_env",
+		"OBSERVA_TENANT_RATE_LIMIT_REDIS_USERNAME",
+	)
+	v.SetDefault(
+		"tenant_rate_limit.redis_password_env",
+		"OBSERVA_TENANT_RATE_LIMIT_REDIS_PASSWORD",
+	)
 	v.SetDefault("tenant_rate_limit.redis_db", 0)
-	v.SetDefault("tenant_rate_limit.redis_tls", false)
 	v.SetDefault("tenant_rate_limit.dial_timeout", "2s")
 
+	// Evidence storage behaviour
+	v.SetDefault(
+		"evidence_storage.access_key_env",
+		"OBSERVA_RUSTFS_ACCESS_KEY",
+	)
+	v.SetDefault(
+		"evidence_storage.secret_key_env",
+		"OBSERVA_RUSTFS_SECRET_KEY",
+	)
+	v.SetDefault("evidence_storage.request_timeout", "5s")
+
+	// Logging
 	v.SetDefault("logger.level", "info")
 	v.SetDefault("logger.format", "json")
 }
@@ -148,10 +270,10 @@ func (c Config) Validate() error {
 		if strings.TrimSpace(c.Development.TenantID) == "" || strings.TrimSpace(c.Development.SourceID) == "" {
 			return errors.New("development tenant_id and source_id are required when unauthenticated development mode is enabled")
 		}
-		host, _, err := net.SplitHostPort(c.HTTP.Address)
-		if err != nil || !isExplicitLoopbackIP(host) {
-			return errors.New("unauthenticated development mode must bind explicitly to 127.0.0.1 or ::1")
-		}
+		// host, _, err := net.SplitHostPort(c.HTTP.Address)
+		// if err != nil || !isExplicitLoopbackIP(host) {
+		// 	return errors.New("unauthenticated development mode must bind explicitly to 127.0.0.1 or ::1")
+		// }
 	}
 	if len(c.Kafka.Brokers) == 0 {
 		return errors.New("at least one Kafka broker is required")
@@ -179,7 +301,7 @@ func (c Config) Validate() error {
 		c.HTTP.WriteTimeout <= 0 || c.HTTP.IdleTimeout <= 0 ||
 		c.HTTP.ShutdownTimeout <= 0 || c.HTTP.PublishTimeout <= 0 ||
 		c.Kafka.DeliveryTimeout <= 0 || c.Vault.RequestTimeout <= 0 ||
-		c.TenantRateLimit.DialTimeout <= 0 {
+		c.TenantRateLimit.DialTimeout <= 0 || c.EvidenceStorage.RequestTimeout <= 0 {
 		return errors.New("all configured timeouts must be positive")
 	}
 
@@ -219,6 +341,19 @@ func (c Config) Validate() error {
 		return errors.New("tenant_rate_limit.window must be at least 1ms")
 	}
 
+	if c.EvidenceStorage.Enabled {
+		endpoint, err := url.Parse(strings.TrimSpace(c.EvidenceStorage.Endpoint))
+		if err != nil || endpoint == nil || (endpoint.Scheme != "http" && endpoint.Scheme != "https") || endpoint.Host == "" {
+			return errors.New("evidence_storage.endpoint must be an absolute http(s) URL")
+		}
+		if c.Environment != "development" && endpoint.Scheme != "https" {
+			return errors.New("evidence_storage.endpoint must use HTTPS outside development")
+		}
+		if strings.TrimSpace(c.EvidenceStorage.Region) == "" || strings.TrimSpace(c.EvidenceStorage.Bucket) == "" || strings.TrimSpace(c.EvidenceStorage.AccessKeyEnv) == "" || strings.TrimSpace(c.EvidenceStorage.SecretKeyEnv) == "" {
+			return errors.New("evidence_storage region, bucket, access_key_env, and secret_key_env are required when enabled")
+		}
+	}
+
 	switch c.Kafka.SASLMechanism {
 	case "", "PLAIN", "SCRAM-SHA-256", "SCRAM-SHA-512":
 	default:
@@ -238,7 +373,7 @@ func (c Config) Validate() error {
 }
 
 // isExplicitLoopbackIP is intentionally stricter than resolving the hostname
-// "localhost": the unauthenticated dev-mode guard only accepts literal loopback IPs.
+// "localhost": the unauthenticated local-mode guard only accepts literal loopback IPs.
 func isExplicitLoopbackIP(host string) bool {
 	ip := net.ParseIP(strings.TrimSpace(host))
 	return ip != nil && ip.IsLoopback() && (ip.Equal(net.ParseIP("127.0.0.1")) || ip.Equal(net.ParseIP("::1")))

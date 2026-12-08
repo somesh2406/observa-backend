@@ -11,28 +11,31 @@ issuer, and the current [Local Setup guide](../getting-started/local-setup.md).
 
 ## Expected behavior
 
-| Request | Expected result |
-|---|---|
-| `GET /health/live` | `200` with `{"status":"live"}` |
-| `GET /health/ready` when Kafka is reachable | `200` |
+| Request                                          | Expected result                          |
+| ------------------------------------------------ | ---------------------------------------- |
+| `GET /health/live`                               | `200` with `{"status":"live"}`           |
+| `GET /health/ready` when Kafka is reachable      | `200`                                    |
 | Valid event with correct media type and identity | `202` after broker delivery confirmation |
-| Malformed/invalid event | `400 invalid_event` |
-| Missing/unsupported content type | `415 unsupported_media_type` |
-| Empty body | `400 invalid_event` |
-| Body larger than configured limit | `413 request_too_large` |
-| Missing gateway identity in authenticated mode | `401 missing_trusted_identity` |
-| Tenant quota exceeded | `429 tenant_rate_limit_exceeded` |
-| Tenant Redis unavailable during check | `503 rate_limiter_unavailable` |
-| Kafka delivery not confirmed | `503 publication_unconfirmed` |
-| `GET /health/ready` when Kafka is unavailable | `503 not_ready` |
+| Malformed/invalid event                          | `400 invalid_event`                      |
+| Missing/unsupported content type                 | `415 unsupported_media_type`             |
+| Empty body                                       | `400 invalid_event`                      |
+| Body larger than configured limit                | `413 request_too_large`                  |
+| Missing gateway identity in authenticated mode   | `401 missing_trusted_identity`           |
+| Tenant quota exceeded                            | `429 tenant_rate_limit_exceeded`         |
+| Tenant Redis unavailable during check            | `503 rate_limiter_unavailable`           |
+| Kafka delivery not confirmed                     | `503 publication_unconfirmed`            |
+| `GET /health/ready` when Kafka is unavailable    | `503 not_ready`                          |
 
 See [API Reference](../reference/api.md) for exact messages and response details.
 
 ## Duplicate submission
 
-There is no ingestion-side deduplication. Submitting the same event ID twice can produce two Kafka
-records. A `503 publication_unconfirmed` can also have an ambiguous broker outcome. Reuse the
-same CloudEvents `id` when retrying; downstream deduplication is not implemented in this repo.
+There is no ingestion-side deduplication. Submitting the same event can produce multiple Kafka
+records, and a `503 publication_unconfirmed` can have an ambiguous broker outcome. Reuse the same
+CloudEvents `id` when retrying. The in-repository processing consumer applies logical deduplication
+using trusted tenant/source identity plus CloudEvents `source` and `id` in Iceberg; ClickHouse
+queries use the shared `dedup_key` to collapse physical retry versions. This downstream protection
+does not make the HTTP ingestion endpoint exactly-once.
 
 ## Kafka evidence
 

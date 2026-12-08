@@ -9,8 +9,8 @@ The current catalogue declares local and production environments and two topics:
 ## Local Compose provisioning
 
 The integrated Compose stack runs `kafka-topic-provisioner` after Kafka is healthy and requires
-successful completion before ingestion starts (`deploy/local/docker-compose.yml:211-226`,
-`146-172`). To inspect its result:
+successful completion before both ingestion and processing-consumer start. See the dependency
+configuration in `deploy/local/docker-compose.yml`. To inspect its result:
 
 ```sh
 docker compose -f deploy/local/docker-compose.yml logs kafka-topic-provisioner
@@ -52,5 +52,4 @@ values before rerunning.
 
 ## Important boundary
 
-The DLQ topic is provisioned but no consumer or DLQ writer exists in this repository. Topic
-existence does not imply active dead-letter handling.
+The processing consumer reads `observa.events.v1` and publishes permanent or exhausted transient failures to `observa.events.dlq.v1` when running in durable mode. The standalone validator-only dry-run configuration does not publish to the DLQ. Topic provisioning does not include a DLQ replay handler or operator redrive workflow.

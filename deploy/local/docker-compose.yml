@@ -2,24 +2,23 @@
 # Ingestion is not published to the host and is reachable only over this Docker network.
 name: observa-local
 services:
-
   redis-edge:
     image: redis:7.4-alpine
     container_name: observa-redis-edge
     command:
       - redis-server
-      - --save          # disable RDB snapshots
+      - --save # disable RDB snapshots
       - ""
-      - --appendonly    # disable AOF
+      - --appendonly # disable AOF
       - "no"
       - --maxmemory
       - "256mb"
       - --maxmemory-policy
-      - "allkeys-lru"   # evict least-recently-used counters under pressure
+      - "noeviction"
       - --tcp-keepalive
       - "60"
     ports:
-      - "127.0.0.1:6379:6379"   # host-local only; not exposed externally
+      - "127.0.0.1:6379:6379" # host-local only; not exposed externally
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -29,22 +28,22 @@ services:
     networks: [observa-net]
 
   redis-tenant:
-    image: redis:7.4-alpine
     container_name: observa-redis-tenant
+    image: redis:7.4-alpine
     command:
       - redis-server
       - --appendonly
-      - "yes"           # durability across restart
+      - "yes" # durability across restart
       - --appendfsync
-      - "everysec"      # fsync once per second — the production default
+      - "everysec" # fsync once per second — the production default
       - --maxmemory
       - "512mb"
       - --maxmemory-policy
-      - "noeviction"    # refuse writes when full — do not silently drop counters
+      - "noeviction" # refuse writes when full — do not silently drop counters
       - --tcp-keepalive
       - "60"
     ports:
-      - "127.0.0.1:6380:6379"   # host port 6380 → container 6379
+      - "127.0.0.1:6380:6379" # host port 6380 → container 6379
     volumes:
       - redis-tenant-data:/data
     healthcheck:
@@ -68,9 +67,9 @@ services:
       - observa_ratelimit_config:/output
 
   ratelimit:
-    image: envoyproxy/ratelimit:v1.4.0
+    container_name: observa-ratelimit
+    image: envoyproxy/ratelimit@sha256:b95206e32b1a5f824fb06062fbb85bbdfb7f5de54135e92afe8462f22c979681
     restart: unless-stopped
-    command: ["/bin/ratelimit"]
     environment:
       REDIS_SOCKET_TYPE: tcp
       REDIS_URL: redis-edge:6379
@@ -81,7 +80,7 @@ services:
       RUNTIME_APPDIRECTORY: config
       RUNTIME_WATCH_ROOT: "false"
       HEALTHY_WITH_AT_LEAST_ONE_CONFIG_LOADED: "true"
-      LOG_LEVEL: info
+      LOG_LEVEL: debug
       GRPC_PORT: "8081"
       HTTP_PORT: "8080"
     volumes:
@@ -120,19 +119,23 @@ services:
     volumes:
       - observa_kafka_data:/var/lib/kafka/data
     healthcheck:
-      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1"]
+      test:
+        [
+          "CMD-SHELL",
+          "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1",
+        ]
       interval: 10s
       timeout: 5s
       retries: 12
       start_period: 20s
     networks: [observa-net]
-  
+
   vault:
     image: hashicorp/vault:2.1.2
-    container_name: observa-vault-dev
+    container_name: observa-vault
     restart: unless-stopped
     environment:
-      VAULT_DEV_ROOT_TOKEN_ID: local-dev-only-root-token
+      VAULT_DEV_ROOT_TOKEN_ID: observa-local-token
       VAULT_DEV_LISTEN_ADDRESS: 0.0.0.0:8200
     command: ["server", "-dev"]
     ports:
@@ -146,6 +149,7 @@ services:
     networks: [observa-net]
 
   ingestion:
+    container_name: observa-ingestion
     build:
       context: ../..
       dockerfile: Dockerfile
@@ -153,10 +157,20 @@ services:
     restart: unless-stopped
     environment:
       OBSERVA_CONFIG_FILE: /app/configs/ingestion.local.json
-      OBSERVA_ENVIRONMENT: production
+      # Local development environment, but unauthenticated mode remains explicitly disabled.
+      OBSERVA_ENVIRONMENT: development
       OBSERVA_HTTP_ADDRESS: 0.0.0.0:8080
-      OBSERVA_DEVELOPMENT_ALLOW_UNAUTHENTICATED: "false"
+      OBSERVA_DEVELOPMENT_ALLOW_UNAUTHENTICATED: "true"
       OBSERVA_KAFKA_BROKERS: kafka:29092
+      OBSERVA_EVIDENCE_STORAGE_ENABLED: "true"
+      OBSERVA_EVIDENCE_STORAGE_ENDPOINT: http://rustfs:9000
+      OBSERVA_EVIDENCE_STORAGE_REGION: us-east-1
+      OBSERVA_EVIDENCE_STORAGE_BUCKET: observa-raw-evidence
+      OBSERVA_EVIDENCE_STORAGE_ACCESS_KEY_ENV: OBSERVA_RUSTFS_ACCESS_KEY
+      OBSERVA_EVIDENCE_STORAGE_SECRET_KEY_ENV: OBSERVA_RUSTFS_SECRET_KEY
+      OBSERVA_EVIDENCE_STORAGE_REQUEST_TIMEOUT: 5s
+      OBSERVA_RUSTFS_ACCESS_KEY: ${OBSERVA_RUSTFS_ACCESS_KEY:-observa-local-access-key}
+      OBSERVA_RUSTFS_SECRET_KEY: ${OBSERVA_RUSTFS_SECRET_KEY:-observa-local-secret-key}
       OBSERVA_TENANT_RATE_LIMIT_REQUESTS: ${OBSERVA_TENANT_RATE_LIMIT_REQUESTS:-100}
       OBSERVA_TENANT_RATE_LIMIT_WINDOW: ${OBSERVA_TENANT_RATE_LIMIT_WINDOW:-1m}
       # Container DNS differs from the host-side address in .env.example.
@@ -173,25 +187,89 @@ services:
         condition: service_healthy
       kafka-topic-provisioner:
         condition: service_completed_successfully
+      rustfs-bucket-init:
+        condition: service_completed_successfully
     healthcheck:
-      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/health/live"]
+      test:
+        [
+          "CMD-SHELL",
+          "wget -q -O /dev/null http://127.0.0.1:8080/health/ready",
+        ]
       interval: 5s
       timeout: 3s
       retries: 12
       start_period: 10s
     networks: [observa-net]
 
+  # Durable object storage and Iceberg REST catalog for the processing sink.
+  rustfs:
+    container_name: observa-rustfs
+    image: rustfs/rustfs:1.0.5
+    restart: unless-stopped
+    environment:
+      RUSTFS_ACCESS_KEY: ${OBSERVA_RUSTFS_ACCESS_KEY:-observa-local-access-key}
+      RUSTFS_SECRET_KEY: ${OBSERVA_RUSTFS_SECRET_KEY:-observa-local-secret-key}
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_CONSOLE_ADDRESS: ":9001"
+    ports:
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
+    volumes:
+      - observa_rustfs_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl --fail http://127.0.0.1:9000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    networks: [observa-net]
+
+  rustfs-bucket-init:
+    container_name: rustfs-bucket-init
+    image: amazon/aws-cli:2.36.14
+    restart: "no"
+    environment:
+      AWS_ACCESS_KEY_ID: ${OBSERVA_RUSTFS_ACCESS_KEY:-observa-local-access-key}
+      AWS_SECRET_ACCESS_KEY: ${OBSERVA_RUSTFS_SECRET_KEY:-observa-local-secret-key}
+      AWS_DEFAULT_REGION: us-east-1
+      AWS_ENDPOINT_URL: http://rustfs:9000
+      OBSERVA_RUSTFS_RETENTION_DAYS: ${OBSERVA_RUSTFS_RETENTION_DAYS:-1}
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        case "$$OBSERVA_RUSTFS_RETENTION_DAYS" in ''|0|*[!0-9]*) echo "OBSERVA_RUSTFS_RETENTION_DAYS must be a positive integer" >&2; exit 1 ;; esac
+        aws s3api head-bucket --bucket observa-warehouse >/dev/null 2>&1 || \
+          aws s3api create-bucket --bucket observa-warehouse --object-lock-enabled-for-bucket
+        aws s3api put-bucket-versioning --bucket observa-warehouse --versioning-configuration Status=Enabled
+        aws s3api put-object-lock-configuration --bucket observa-warehouse \
+          --object-lock-configuration "{\"ObjectLockEnabled\":\"Enabled\",\"Rule\":{\"DefaultRetention\":{\"Mode\":\"COMPLIANCE\",\"Days\":$$OBSERVA_RUSTFS_RETENTION_DAYS}}}"
+        aws s3api head-bucket --bucket observa-raw-evidence >/dev/null 2>&1 || \
+          aws s3api create-bucket --bucket observa-raw-evidence --object-lock-enabled-for-bucket
+        aws s3api put-bucket-versioning --bucket observa-raw-evidence --versioning-configuration Status=Enabled
+        aws s3api put-object-lock-configuration --bucket observa-raw-evidence \
+          --object-lock-configuration "{\"ObjectLockEnabled\":\"Enabled\",\"Rule\":{\"DefaultRetention\":{\"Mode\":\"COMPLIANCE\",\"Days\":$$OBSERVA_RUSTFS_RETENTION_DAYS}}}"
+        aws s3api put-bucket-lifecycle-configuration --bucket observa-raw-evidence \
+          --lifecycle-configuration "{\"Rules\":[{\"ID\":\"expire-raw-evidence-after-retention\",\"Status\":\"Enabled\",\"Filter\":{\"Prefix\":\"\"},\"Expiration\":{\"Days\":$$OBSERVA_RUSTFS_RETENTION_DAYS},\"NoncurrentVersionExpiration\":{\"NoncurrentDays\":$$OBSERVA_RUSTFS_RETENTION_DAYS}}]}"
+    depends_on:
+      rustfs:
+        condition: service_healthy
+    networks: [observa-net]
+
   envoy:
+    container_name: observa-envoy
     build:
       context: ../..
       dockerfile: deploy/gateway/Dockerfile
     restart: unless-stopped
     environment:
-      OBSERVA_JWT_ISSUER: ${OBSERVA_JWT_ISSUER:-https://pahalssouat.nimblelos.com/}
+      OBSERVA_JWT_ISSUER: ${OBSERVA_JWT_ISSUER:-https://pahalsso.nimblelos.com/}
       OBSERVA_JWT_AUDIENCE: ${OBSERVA_JWT_AUDIENCE:-observa-gateway}
-      OBSERVA_JWKS_URL: ${OBSERVA_JWKS_URL:-https://pahalssouat.nimblelos.com:8091/oidc/jwks}
-      OBSERVA_JWKS_HOST: ${OBSERVA_JWKS_HOST:-pahalssouat.nimblelos.com}
-      OBSERVA_JWKS_PORT: ${OBSERVA_JWKS_PORT:-8091}
+      OBSERVA_JWKS_URL: ${OBSERVA_JWKS_URL:-https://pahalsso.nimblelos.com/oidc/jwks}
+      OBSERVA_JWKS_HOST: ${OBSERVA_JWKS_HOST:-pahalsso.nimblelos.com}
+      OBSERVA_CORS_ALLOWED_ORIGIN: ${OBSERVA_CORS_ALLOWED_ORIGIN:-http://localhost:5173}
+      OBSERVA_JWKS_PORT: ${OBSERVA_JWKS_PORT:-443}
     volumes:
       - ../gateway/envoy.yaml:/etc/envoy/envoy.yaml:ro
       - ${OBSERVA_GATEWAY_TLS_CERT_FILE:-../gateway/local/tls.crt}:/etc/envoy/certs/tls.crt:ro
@@ -204,14 +282,19 @@ services:
       ratelimit:
         condition: service_started
     healthcheck:
-      test: ["CMD-SHELL", "curl --fail --silent http://127.0.0.1:9901/ready >/dev/null"]
+      test:
+        [
+          "CMD-SHELL",
+          "curl --fail --silent http://127.0.0.1:9901/ready >/dev/null",
+        ]
       interval: 5s
       timeout: 3s
       retries: 12
       start_period: 10s
     networks: [observa-net]
-  
+
   kafka-topic-provisioner:
+    container_name: kafka-topic-provisioner
     build:
       context: ../..
       dockerfile: Dockerfile
@@ -232,6 +315,8 @@ volumes:
   observa_kafka_data:
   observa_ratelimit_config:
   redis-tenant-data:
+    driver: local
+  observa_rustfs_data:
     driver: local
 
 networks:

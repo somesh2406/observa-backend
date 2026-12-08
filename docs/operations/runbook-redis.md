@@ -2,10 +2,10 @@
 
 ## Two independent Redis roles
 
-| Instance | Caller | Purpose | Local persistence / memory policy |
-|---|---|---|---|
-| `redis-edge` | Envoy external rate-limit service | Shared coarse edge limit | RDB/AOF disabled; `256mb`; `allkeys-lru` |
-| `redis-tenant` | Ingestion Go limiter | Per-tenant fixed-window quota | AOF enabled with `everysec`; `512mb`; `noeviction` |
+| Instance       | Caller                            | Purpose                       | Local persistence / memory policy                  |
+| -------------- | --------------------------------- | ----------------------------- | -------------------------------------------------- |
+| `redis-edge`   | Envoy external rate-limit service | Shared coarse edge limit      | RDB/AOF disabled; `256mb`; `allkeys-lru`           |
+| `redis-tenant` | Ingestion Go limiter              | Per-tenant fixed-window quota | AOF enabled with `everysec`; `512mb`; `noeviction` |
 
 Both use `redis:7.4-alpine` in local Compose. Their ports are loopback-only: edge `6379`, tenant
 `6380` (`deploy/local/docker-compose.yml:6-56`).

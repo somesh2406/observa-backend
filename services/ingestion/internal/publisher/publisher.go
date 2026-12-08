@@ -3,6 +3,7 @@ package publisher
 import (
 	"context"
 	"crypto/tls"
+	"encoding/hex"
 	"fmt"
 	"time"
 
@@ -11,8 +12,16 @@ import (
 	"github.com/twmb/franz-go/pkg/sasl/scram"
 )
 
+type EvidenceReference struct {
+	Bucket    string
+	Key       string
+	VersionID string
+	SHA256    string
+	Size      int64
+}
+
 type EventPublisher interface {
-	Publish(context.Context, string, string, string, time.Time, string, []byte) error
+	Publish(context.Context, string, string, string, time.Time, string, []byte, EvidenceReference) error
 	Ready(context.Context) error
 	Close()
 }
@@ -74,19 +83,17 @@ func NewKafka(o Options) (*Kafka, error) {
 	return &Kafka{client: client, topic: o.Topic, timeout: o.DeliveryTimeout}, nil
 }
 
-func (p *Kafka) Publish(ctx context.Context, tenantID, sourceID, ingestionID string, receivedAt time.Time, sessionID string, rawEvent []byte) error {
+func (p *Kafka) Publish(ctx context.Context, tenantID, sourceID, ingestionID string, receivedAt time.Time, sessionID string, rawEvent []byte, evidence EvidenceReference) error {
 	// Partition by tenant/source/session for session-local ordering. event.id is
 	// deliberately excluded: events in the same session must share a Kafka key.
 	key := kafkaRecordKey(tenantID, sourceID, sessionID)
 	ctx, cancel := context.WithTimeout(ctx, p.timeout)
 	defer cancel()
-	record := &kgo.Record{Topic: p.topic, Key: key, Value: rawEvent, Headers: []kgo.RecordHeader{
-		{Key: "observa_tenant_id", Value: []byte(tenantID)},
-		{Key: "observa_source_id", Value: []byte(sourceID)},
-		{Key: "observa_ingestion_id", Value: []byte(ingestionID)},
-		{Key: "observa_received_at", Value: []byte(receivedAt.UTC().Format(time.RFC3339Nano))},
-		{Key: "observa_contract_version", Value: []byte("1")},
-	}}
+	headers, err := buildRecordHeaders(tenantID, sourceID, ingestionID, receivedAt, evidence)
+	if err != nil {
+		return err
+	}
+	record := &kgo.Record{Topic: p.topic, Key: key, Value: rawEvent, Headers: headers}
 	if err := p.client.ProduceSync(ctx, record).FirstErr(); err != nil {
 		return fmt.Errorf("Kafka delivery not confirmed: %w", err)
 	}
@@ -97,8 +104,33 @@ func (p *Kafka) Ready(ctx context.Context) error { return p.client.Ping(ctx) }
 
 func (p *Kafka) Close() { p.client.Close() }
 
-// kafkaRecordKey keeps an event stream ordered by tenant/source and, when
-// present, by session. The event ID is not part of the key.
+// buildRecordHeaders attaches trusted ingestion metadata and, when present,
+// the complete immutable raw-evidence object reference.
+func buildRecordHeaders(tenantID, sourceID, ingestionID string, receivedAt time.Time, evidence EvidenceReference) ([]kgo.RecordHeader, error) {
+	headers := []kgo.RecordHeader{
+		{Key: "observa_tenant_id", Value: []byte(tenantID)},
+		{Key: "observa_source_id", Value: []byte(sourceID)},
+		{Key: "observa_ingestion_id", Value: []byte(ingestionID)},
+		{Key: "observa_received_at", Value: []byte(receivedAt.UTC().Format(time.RFC3339Nano))},
+		{Key: "observa_contract_version", Value: []byte("1")},
+	}
+	hasEvidence := evidence.Bucket != "" || evidence.Key != "" || evidence.VersionID != "" || evidence.SHA256 != "" || evidence.Size != 0
+	if hasEvidence {
+		digest, err := hex.DecodeString(evidence.SHA256)
+		if evidence.Bucket == "" || evidence.Key == "" || evidence.VersionID == "" || err != nil || len(digest) != 32 || evidence.Size <= 0 {
+			return nil, fmt.Errorf("raw evidence reference must include bucket, key, version ID, a 64-character SHA-256, and positive size")
+		}
+		headers = append(headers,
+			kgo.RecordHeader{Key: "observa_evidence_bucket", Value: []byte(evidence.Bucket)},
+			kgo.RecordHeader{Key: "observa_evidence_key", Value: []byte(evidence.Key)},
+			kgo.RecordHeader{Key: "observa_evidence_version_id", Value: []byte(evidence.VersionID)},
+			kgo.RecordHeader{Key: "observa_evidence_sha256", Value: []byte(evidence.SHA256)},
+			kgo.RecordHeader{Key: "observa_evidence_size", Value: []byte(fmt.Sprintf("%d", evidence.Size))},
+		)
+	}
+	return headers, nil
+}
+
 func kafkaRecordKey(tenantID, sourceID, sessionID string) []byte {
 	key := tenantID + ":" + sourceID
 	if sessionID != "" {

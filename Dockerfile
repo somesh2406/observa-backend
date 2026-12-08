@@ -1,10 +1,11 @@
+# syntax=docker/dockerfile:1
 
 # Shared build environment
 FROM golang:1.27.3-alpine AS build-base
 
 WORKDIR /src
 
-RUN apk add --no-cache ca-certificates git
+RUN apk add --no-cache ca-certificates
 
 COPY go.work ./
 COPY libs/eventcontract ./libs/eventcontract
@@ -13,7 +14,9 @@ COPY services/ingestion ./services/ingestion
 # Build the ingestion executable
 FROM build-base AS ingestion-build
 
-RUN CGO_ENABLED=0 GOOS=linux go build \
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=linux go build \
     -trimpath \
     -ldflags="-s -w" \
     -o /out/ingestion \
@@ -22,7 +25,9 @@ RUN CGO_ENABLED=0 GOOS=linux go build \
 # Build the one-shot Kafka topic provisioner
 FROM build-base AS topic-provisioner-build
 
-RUN CGO_ENABLED=0 GOOS=linux go build \
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=linux go build \
     -trimpath \
     -ldflags="-s -w" \
     -o /out/kafka-topic-provisioner \
@@ -31,9 +36,11 @@ RUN CGO_ENABLED=0 GOOS=linux go build \
 # Shared minimal runtime base
 FROM alpine:3.22 AS runtime-base
 
-RUN apk add --no-cache ca-certificates \
+RUN apk add --no-cache --upgrade ca-certificates \
     && addgroup -S observa \
-    && adduser -S -G observa observa
+    && adduser -S -G observa observa \
+    && mkdir -p /app \
+    && chown -R observa:observa /app
 
 WORKDIR /app
 
@@ -42,7 +49,7 @@ USER observa
 # Ingestion runtime image
 FROM runtime-base AS ingestion
 
-COPY --from=ingestion-build /out/ingestion /usr/local/bin/ingestion
+COPY --from=ingestion-build --chown=observa:observa /out/ingestion /usr/local/bin/ingestion
 COPY --chown=observa:observa configs/ingestion.local.json /app/configs/ingestion.local.json
 
 EXPOSE 8080
@@ -52,8 +59,6 @@ ENTRYPOINT ["/usr/local/bin/ingestion"]
 # One-shot provisioning runtime image
 FROM runtime-base AS topic-provisioner
 
-COPY --from=topic-provisioner-build \
-    /out/kafka-topic-provisioner \
-    /usr/local/bin/kafka-topic-provisioner
+COPY --from=topic-provisioner-build --chown=observa:observa /out/kafka-topic-provisioner /usr/local/bin/kafka-topic-provisioner
 
 ENTRYPOINT ["/usr/local/bin/kafka-topic-provisioner"]

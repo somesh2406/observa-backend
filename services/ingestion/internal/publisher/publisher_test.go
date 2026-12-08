@@ -52,3 +52,27 @@ func TestKafkaRecordKeyIncludesSessionAndExcludesEventID(t *testing.T) {
 		t.Fatalf("key=%q, want tenant-a:source-b:session-c", got)
 	}
 }
+
+func TestBuildRecordHeadersCarriesCompleteEvidenceReference(t *testing.T) {
+	receivedAt := time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
+	ref := EvidenceReference{Bucket: "raw", Key: "v1/key.json", VersionID: "version-1", SHA256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Size: 42}
+	headers, err := buildRecordHeaders("tenant", "source", "ingestion", receivedAt, ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make(map[string]string, len(headers))
+	for _, header := range headers {
+		got[header.Key] = string(header.Value)
+	}
+	for key, want := range map[string]string{"observa_evidence_bucket": "raw", "observa_evidence_key": "v1/key.json", "observa_evidence_version_id": "version-1", "observa_evidence_sha256": ref.SHA256, "observa_evidence_size": "42"} {
+		if got[key] != want {
+			t.Fatalf("header %s=%q, want %q", key, got[key], want)
+		}
+	}
+}
+
+func TestBuildRecordHeadersRejectsPartialEvidenceReference(t *testing.T) {
+	if _, err := buildRecordHeaders("tenant", "source", "ingestion", time.Now(), EvidenceReference{Bucket: "raw"}); err == nil {
+		t.Fatal("expected partial evidence reference to fail")
+	}
+}

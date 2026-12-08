@@ -2,7 +2,7 @@
 """Validate the Observa producer-event schema and representative contract cases.
 
 Install development dependency with:
-    python -m pip install -r requirements-dev.txt
+    python -m pip install -r requirements-local.txt
 Run from the repository root with:
     python scripts/validate_event_schemas.py
 """

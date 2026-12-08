@@ -111,7 +111,10 @@ The HTTP endpoint returns `400` with code `invalid_event` and message
 
 Ingestion returns `202` only after Kafka delivery confirmation. The producer uses all-ISR
 acknowledgements and retries; a timeout can leave the broker outcome ambiguous. The implemented
-boundary is at-least-once, not exactly-once. Downstream consumers must deduplicate using the
-CloudEvents `id`; no consumer or deduplication store is present
-(`services/ingestion/internal/publisher/publisher.go:40-50`;
-`services/ingestion/internal/ingestion/handler.go:154-159`).
+boundary is at-least-once, not exactly-once. The Iceberg processing sink deduplicates using trusted
+tenant/source identity plus CloudEvents `source` and `id`, while retaining the exact original event
+bytes in `event_json`. Kafka offset recovery metadata is stored in the latest Iceberg snapshot
+summary. This does not make Kafka and Iceberg one distributed transaction; see the
+[Iceberg storage LLD](iceberg-storage.md) for crash recovery and the single-writer constraint
+(`services/ingestion/internal/publisher/publisher.go`;
+`services/ingestion/internal/ingestion/handler.go`).

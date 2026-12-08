@@ -22,7 +22,7 @@
     "source_id": "source-local-test"
   },
   "kafka": {
-    "brokers": ["127.0.0.1:9092"],
+    "brokers": ["192.168.4.88:9092"],
     "topic": "observa.events.v1",
     "delivery_timeout": "5s",
     "sasl_mechanism": "",

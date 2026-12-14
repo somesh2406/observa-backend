@@ -1,24 +1,18 @@
 services:
-  # Optional UI. Start only when needed:
-  # docker compose -f deploy/local/kafka/docker-compose.yml --profile ui up -d kafka-ui
   kafka-ui:
     image: provectuslabs/kafka-ui:latest
     container_name: observa-kafka-ui
     profiles: ["ui"]
     restart: unless-stopped
-    depends_on:
-      kafka:
-        condition: service_healthy
+    # depends_on:
+    #   kafka:
+    #     condition: service_healthy
     ports:
       - "127.0.0.1:8023:8080"
     environment:
       KAFKA_CLUSTERS_0_NAME: "observa-local"
-      # Container-to-container traffic uses the internal Docker DNS name.
       KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: "kafka:29092"
-    networks: [observ-net]
-
-volumes:
-  observa_kafka_data:
+    networks: [observa-local-net]
 
 networks:
   observa-local-net:

@@ -12,6 +12,8 @@ services:
     volumes:
       - ../local/rate-limit/config.yaml.tmpl:/template/config.yaml.tmpl:ro
       - observa_ratelimit_config:/output
+    networks:
+      - observa-net
 
   ratelimit:
     container_name: observa-ratelimit
@@ -53,8 +55,6 @@ services:
       RUSTFS_ADDRESS: ":9000"
       RUSTFS_CONSOLE_ENABLE: "true"
       RUSTFS_CONSOLE_ADDRESS: ":9001"
-    ports:
-      - "127.0.0.1:9001:9001"
     volumes:
       - observa_rustfs_data:/data
     healthcheck:
@@ -112,32 +112,8 @@ services:
       OBSERVA_ENVIRONMENT: ${OBSERVA_TOPIC_CATALOG_ENV:-local}
       KAFKA_TOPIC_CATALOG: /app/topics.yaml
       KAFKA_TLS: ${OBSERVA_KAFKA_TLS:-false}
-      KAFKA_SASL_MECHANISM: ${OBSERVA_KAFKA_SASL_MECHANISM:-}
-      KAFKA_USERNAME: ${KAFKA_ADMIN_USERNAME:-${KAFKA_INGESTION_USERNAME:-}}
-      KAFKA_PASSWORD: ${KAFKA_ADMIN_PASSWORD:-${KAFKA_INGESTION_PASSWORD:-}}
     volumes:
       - ../local/kafka/topics.yaml:/app/topics.yaml:ro
-    networks:
-      - observa-net
-
-  vault-init:
-    container_name: observa-vault-init
-    image: hashicorp/vault:2.1.2
-    restart: "no"
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    entrypoint: ["/bin/sh", "/vault-config/vault-init.sh"]
-    environment:
-      VAULT_ADDR: ${OBSERVA_VAULT_ADDRESS:?set OBSERVA_VAULT_ADDRESS}
-      VAULT_ADMIN_TOKEN: ${VAULT_ADMIN_TOKEN:?set VAULT_ADMIN_TOKEN}
-      VAULT_SKIP_TLS_VERIFY: ${OBSERVA_VAULT_SKIP_TLS_VERIFY:-false}
-      OBSERVA_VAULT_KV_V2_PATH: ${OBSERVA_VAULT_KV_V2_PATH:-observa/ingestion}
-      KAFKA_INGESTION_USERNAME: ${KAFKA_INGESTION_USERNAME:?set KAFKA_INGESTION_USERNAME}
-      KAFKA_INGESTION_PASSWORD: ${KAFKA_INGESTION_PASSWORD:?set KAFKA_INGESTION_PASSWORD}
-    volumes:
-      - ./vault/observa-ingestion-policy.hcl:/vault-config/observa-ingestion-policy.hcl:ro
-      - ./vault/vault-init.sh:/vault-config/vault-init.sh:ro
-      - observa_vault_token:/vault-token
     networks:
       - observa-net
 
@@ -150,12 +126,6 @@ services:
     restart: unless-stopped
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    entrypoint:
-      - /bin/sh
-      - -ec
-      - |
-        export VAULT_TOKEN="$(cat /vault-token/token)"
-        exec /usr/local/bin/ingestion
     environment:
       OBSERVA_CONFIG_FILE: /app/configs/ingestion.local.json
       OBSERVA_ENVIRONMENT: ${OBSERVA_ENVIRONMENT:-development}
@@ -166,14 +136,8 @@ services:
       OBSERVA_KAFKA_TOPIC: ${OBSERVA_KAFKA_TOPIC:-observa.events.v1}
       OBSERVA_KAFKA_TLS: ${OBSERVA_KAFKA_TLS:-false}
       OBSERVA_KAFKA_SASL_MECHANISM: ${OBSERVA_KAFKA_SASL_MECHANISM:-}
-      OBSERVA_KAFKA_USERNAME_SECRET_KEY: ${OBSERVA_KAFKA_USERNAME_SECRET_KEY:-kafka_username}
-      OBSERVA_KAFKA_PASSWORD_SECRET_KEY: ${OBSERVA_KAFKA_PASSWORD_SECRET_KEY:-kafka_password}
 
-      OBSERVA_VAULT_ENABLED: ${OBSERVA_VAULT_ENABLED:-true}
-      OBSERVA_VAULT_ADDRESS: ${OBSERVA_VAULT_ADDRESS:?set OBSERVA_VAULT_ADDRESS}
-      OBSERVA_VAULT_KV_V2_PATH: ${OBSERVA_VAULT_KV_V2_PATH:-observa/ingestion}
-      OBSERVA_VAULT_TOKEN_ENV: VAULT_TOKEN
-      OBSERVA_VAULT_SKIP_TLS_VERIFY: ${OBSERVA_VAULT_SKIP_TLS_VERIFY:-false}
+      OBSERVA_VAULT_ENABLED: "false"
 
       OBSERVA_TENANT_RATE_LIMIT_REQUESTS: ${OBSERVA_TENANT_RATE_LIMIT_REQUESTS:-100}
       OBSERVA_TENANT_RATE_LIMIT_WINDOW: ${OBSERVA_TENANT_RATE_LIMIT_WINDOW:-1m}
@@ -193,11 +157,7 @@ services:
       OBSERVA_EVIDENCE_STORAGE_REQUEST_TIMEOUT: 5s
       OBSERVA_RUSTFS_ACCESS_KEY: ${OBSERVA_RUSTFS_ACCESS_KEY:?set OBSERVA_RUSTFS_ACCESS_KEY}
       OBSERVA_RUSTFS_SECRET_KEY: ${OBSERVA_RUSTFS_SECRET_KEY:?set OBSERVA_RUSTFS_SECRET_KEY}
-    volumes:
-      - observa_vault_token:/vault-token:ro
     depends_on:
-      vault-init:
-        condition: service_completed_successfully
       kafka-topic-provisioner:
         condition: service_completed_successfully
       rustfs-bucket-init:
@@ -245,7 +205,6 @@ services:
       - observa-net
 
 volumes:
-  observa_vault_token:
   observa_ratelimit_config:
   observa_rustfs_data:
     driver: local

@@ -1,1 +1,43 @@
-e
+services:
+  vault-init:
+    container_name: observa-vault-init
+    image: hashicorp/vault:2.1.2
+    restart: "no"
+    entrypoint: ["/bin/sh", "/vault-config/vault-init.sh"]
+    environment:
+      VAULT_ADDR: ${OBSERVA_VAULT_ADDRESS:?set OBSERVA_VAULT_ADDRESS}
+      VAULT_ADMIN_TOKEN: ${VAULT_ADMIN_TOKEN:?set VAULT_ADMIN_TOKEN}
+      VAULT_SKIP_TLS_VERIFY: ${OBSERVA_VAULT_SKIP_TLS_VERIFY:-false}
+      OBSERVA_VAULT_KV_V2_PATH: ${OBSERVA_VAULT_KV_V2_PATH:-observa/ingestion}
+      KAFKA_INGESTION_USERNAME: ${KAFKA_INGESTION_USERNAME:?set KAFKA_INGESTION_USERNAME}
+      KAFKA_INGESTION_PASSWORD: ${KAFKA_INGESTION_PASSWORD:?set KAFKA_INGESTION_PASSWORD}
+    volumes:
+      - ./vault/observa-ingestion-policy.hcl:/vault-config/observa-ingestion-policy.hcl:ro
+      - ./vault/vault-init.sh:/vault-config/vault-init.sh:ro
+      - observa_vault_token:/vault-token
+    networks:
+      - observa-net
+
+  ingestion:
+    # ... keep all other fields from the server compose file ...
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        export VAULT_TOKEN="$(cat /vault-token/token)"
+        exec /usr/local/bin/ingestion
+    volumes:
+      - observa_vault_token:/vault-token:ro
+    depends_on:
+      vault-init:
+        condition: service_completed_successfully
+      kafka-topic-provisioner:
+        condition: service_completed_successfully
+      rustfs-bucket-init:
+        condition: service_completed_successfully
+
+volumes:
+  observa_vault_token:
+  observa_ratelimit_config:
+  observa_rustfs_data:
+    driver: local

@@ -1,8 +1,131 @@
+name: observa-server
+
 services:
+  ratelimit-config:
+    build:
+      context: ../..
+      dockerfile: deploy/local/rate-limit/Dockerfile
+    restart: "no"
+    environment:
+      OBSERVA_EDGE_RATE_LIMIT_REQUESTS: ${OBSERVA_EDGE_RATE_LIMIT_REQUESTS:-100}
+      OBSERVA_EDGE_RATE_LIMIT_UNIT: ${OBSERVA_EDGE_RATE_LIMIT_UNIT:-Second}
+    volumes:
+      - ../local/rate-limit/config.yaml.tmpl:/template/config.yaml.tmpl:ro
+      - observa_ratelimit_config:/output
+
+  ratelimit:
+    container_name: observa-ratelimit
+    image: envoyproxy/ratelimit@sha256:b95206e32b1a5f824fb06062fbb85bbdfb7f5de54135e92afe8462f22c979681
+    restart: unless-stopped
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      REDIS_SOCKET_TYPE: tcp
+      REDIS_URL: ${OBSERVA_EDGE_REDIS_URL:?set OBSERVA_EDGE_REDIS_URL}
+      REDIS_AUTH: ${OBSERVA_EDGE_REDIS_AUTH:-}
+      REDIS_TLS: ${OBSERVA_EDGE_REDIS_TLS:-false}
+      CONFIG_TYPE: FILE
+      USE_STATSD: "false"
+      RUNTIME_ROOT: /data
+      RUNTIME_SUBDIRECTORY: ratelimit
+      RUNTIME_APPDIRECTORY: config
+      RUNTIME_WATCH_ROOT: "false"
+      HEALTHY_WITH_AT_LEAST_ONE_CONFIG_LOADED: "true"
+      LOG_LEVEL: info
+      GRPC_PORT: "8081"
+      HTTP_PORT: "8080"
+    volumes:
+      - observa_ratelimit_config:/data/ratelimit/config:ro
+    depends_on:
+      ratelimit-config:
+        condition: service_completed_successfully
+    networks:
+      - observa-net
+
+  rustfs:
+    container_name: observa-rustfs
+    image: rustfs/rustfs:1.0.5
+    restart: unless-stopped
+    environment:
+      RUSTFS_ACCESS_KEY: ${OBSERVA_RUSTFS_ACCESS_KEY:?set OBSERVA_RUSTFS_ACCESS_KEY}
+      RUSTFS_SECRET_KEY: ${OBSERVA_RUSTFS_SECRET_KEY:?set OBSERVA_RUSTFS_SECRET_KEY}
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_CONSOLE_ADDRESS: ":9001"
+    ports:
+      - "127.0.0.1:9001:9001"
+    volumes:
+      - observa_rustfs_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl --fail http://127.0.0.1:9000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    networks:
+      - observa-net
+
+  rustfs-bucket-init:
+    container_name: observa-rustfs-bucket-init
+    image: amazon/aws-cli:2.36.14
+    restart: "no"
+    environment:
+      AWS_ACCESS_KEY_ID: ${OBSERVA_RUSTFS_ACCESS_KEY:?set OBSERVA_RUSTFS_ACCESS_KEY}
+      AWS_SECRET_ACCESS_KEY: ${OBSERVA_RUSTFS_SECRET_KEY:?set OBSERVA_RUSTFS_SECRET_KEY}
+      AWS_DEFAULT_REGION: us-east-1
+      AWS_ENDPOINT_URL: http://rustfs:9000
+      OBSERVA_RUSTFS_RETENTION_DAYS: ${OBSERVA_RUSTFS_RETENTION_DAYS:-30}
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        case "$$OBSERVA_RUSTFS_RETENTION_DAYS" in ''|0|*[!0-9]*) echo "OBSERVA_RUSTFS_RETENTION_DAYS must be a positive integer" >&2; exit 1 ;; esac
+        aws s3api head-bucket --bucket observa-warehouse >/dev/null 2>&1 || \
+          aws s3api create-bucket --bucket observa-warehouse --object-lock-enabled-for-bucket
+        aws s3api put-bucket-versioning --bucket observa-warehouse --versioning-configuration Status=Enabled
+        aws s3api put-object-lock-configuration --bucket observa-warehouse \
+          --object-lock-configuration "{\"ObjectLockEnabled\":\"Enabled\",\"Rule\":{\"DefaultRetention\":{\"Mode\":\"COMPLIANCE\",\"Days\":$$OBSERVA_RUSTFS_RETENTION_DAYS}}}"
+        aws s3api head-bucket --bucket observa-raw-evidence >/dev/null 2>&1 || \
+          aws s3api create-bucket --bucket observa-raw-evidence --object-lock-enabled-for-bucket
+        aws s3api put-bucket-versioning --bucket observa-raw-evidence --versioning-configuration Status=Enabled
+        aws s3api put-object-lock-configuration --bucket observa-raw-evidence \
+          --object-lock-configuration "{\"ObjectLockEnabled\":\"Enabled\",\"Rule\":{\"DefaultRetention\":{\"Mode\":\"COMPLIANCE\",\"Days\":$$OBSERVA_RUSTFS_RETENTION_DAYS}}}"
+        aws s3api put-bucket-lifecycle-configuration --bucket observa-raw-evidence \
+          --lifecycle-configuration "{\"Rules\":[{\"ID\":\"expire-raw-evidence-after-retention\",\"Status\":\"Enabled\",\"Filter\":{\"Prefix\":\"\"},\"Expiration\":{\"Days\":$$OBSERVA_RUSTFS_RETENTION_DAYS},\"NoncurrentVersionExpiration\":{\"NoncurrentDays\":$$OBSERVA_RUSTFS_RETENTION_DAYS}}]}"
+    depends_on:
+      rustfs:
+        condition: service_healthy
+    networks:
+      - observa-net
+
+  kafka-topic-provisioner:
+    container_name: observa-kafka-topic-provisioner
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+      target: topic-provisioner
+    restart: "no"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      KAFKA_BROKERS: ${OBSERVA_KAFKA_BROKERS:?set OBSERVA_KAFKA_BROKERS}
+      OBSERVA_ENVIRONMENT: ${OBSERVA_TOPIC_CATALOG_ENV:-local}
+      KAFKA_TOPIC_CATALOG: /app/topics.yaml
+      KAFKA_TLS: ${OBSERVA_KAFKA_TLS:-false}
+      KAFKA_SASL_MECHANISM: ${OBSERVA_KAFKA_SASL_MECHANISM:-}
+      KAFKA_USERNAME: ${KAFKA_ADMIN_USERNAME:-${KAFKA_INGESTION_USERNAME:-}}
+      KAFKA_PASSWORD: ${KAFKA_ADMIN_PASSWORD:-${KAFKA_INGESTION_PASSWORD:-}}
+    volumes:
+      - ../local/kafka/topics.yaml:/app/topics.yaml:ro
+    networks:
+      - observa-net
+
   vault-init:
     container_name: observa-vault-init
     image: hashicorp/vault:2.1.2
     restart: "no"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     entrypoint: ["/bin/sh", "/vault-config/vault-init.sh"]
     environment:
       VAULT_ADDR: ${OBSERVA_VAULT_ADDRESS:?set OBSERVA_VAULT_ADDRESS}
@@ -19,13 +142,57 @@ services:
       - observa-net
 
   ingestion:
-    # ... keep all other fields from the server compose file ...
+    container_name: observa-ingestion
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+      target: ingestion
+    restart: unless-stopped
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     entrypoint:
       - /bin/sh
       - -ec
       - |
         export VAULT_TOKEN="$(cat /vault-token/token)"
         exec /usr/local/bin/ingestion
+    environment:
+      OBSERVA_CONFIG_FILE: /app/configs/ingestion.local.json
+      OBSERVA_ENVIRONMENT: ${OBSERVA_ENVIRONMENT:-development}
+      OBSERVA_HTTP_ADDRESS: 0.0.0.0:8080
+      OBSERVA_DEVELOPMENT_ALLOW_UNAUTHENTICATED: ${OBSERVA_DEVELOPMENT_ALLOW_UNAUTHENTICATED:-false}
+
+      OBSERVA_KAFKA_BROKERS: ${OBSERVA_KAFKA_BROKERS:?set OBSERVA_KAFKA_BROKERS}
+      OBSERVA_KAFKA_TOPIC: ${OBSERVA_KAFKA_TOPIC:-observa.events.v1}
+      OBSERVA_KAFKA_TLS: ${OBSERVA_KAFKA_TLS:-false}
+      OBSERVA_KAFKA_SASL_MECHANISM: ${OBSERVA_KAFKA_SASL_MECHANISM:-}
+      OBSERVA_KAFKA_USERNAME_SECRET_KEY: ${OBSERVA_KAFKA_USERNAME_SECRET_KEY:-kafka_username}
+      OBSERVA_KAFKA_PASSWORD_SECRET_KEY: ${OBSERVA_KAFKA_PASSWORD_SECRET_KEY:-kafka_password}
+
+      OBSERVA_VAULT_ENABLED: ${OBSERVA_VAULT_ENABLED:-true}
+      OBSERVA_VAULT_ADDRESS: ${OBSERVA_VAULT_ADDRESS:?set OBSERVA_VAULT_ADDRESS}
+      OBSERVA_VAULT_KV_V2_PATH: ${OBSERVA_VAULT_KV_V2_PATH:-observa/ingestion}
+      OBSERVA_VAULT_TOKEN_ENV: VAULT_TOKEN
+      OBSERVA_VAULT_SKIP_TLS_VERIFY: ${OBSERVA_VAULT_SKIP_TLS_VERIFY:-false}
+
+      OBSERVA_TENANT_RATE_LIMIT_REQUESTS: ${OBSERVA_TENANT_RATE_LIMIT_REQUESTS:-100}
+      OBSERVA_TENANT_RATE_LIMIT_WINDOW: ${OBSERVA_TENANT_RATE_LIMIT_WINDOW:-1m}
+      OBSERVA_TENANT_RATE_LIMIT_REDIS_ADDRESS: ${OBSERVA_TENANT_RATE_LIMIT_REDIS_ADDRESS:?set OBSERVA_TENANT_RATE_LIMIT_REDIS_ADDRESS}
+      OBSERVA_TENANT_RATE_LIMIT_REDIS_USERNAME: ${OBSERVA_TENANT_RATE_LIMIT_REDIS_USERNAME:-}
+      OBSERVA_TENANT_RATE_LIMIT_REDIS_PASSWORD: ${OBSERVA_TENANT_RATE_LIMIT_REDIS_PASSWORD:-}
+      OBSERVA_TENANT_RATE_LIMIT_REDIS_DB: ${OBSERVA_TENANT_RATE_LIMIT_REDIS_DB:-1}
+      OBSERVA_TENANT_RATE_LIMIT_REDIS_TLS: ${OBSERVA_TENANT_RATE_LIMIT_REDIS_TLS:-false}
+      OBSERVA_TENANT_RATE_LIMIT_DIAL_TIMEOUT: ${OBSERVA_TENANT_RATE_LIMIT_DIAL_TIMEOUT:-2s}
+
+      OBSERVA_EVIDENCE_STORAGE_ENABLED: "true"
+      OBSERVA_EVIDENCE_STORAGE_ENDPOINT: ${OBSERVA_EVIDENCE_STORAGE_ENDPOINT:-http://rustfs:9000}
+      OBSERVA_EVIDENCE_STORAGE_REGION: us-east-1
+      OBSERVA_EVIDENCE_STORAGE_BUCKET: observa-raw-evidence
+      OBSERVA_EVIDENCE_STORAGE_ACCESS_KEY_ENV: OBSERVA_RUSTFS_ACCESS_KEY
+      OBSERVA_EVIDENCE_STORAGE_SECRET_KEY_ENV: OBSERVA_RUSTFS_SECRET_KEY
+      OBSERVA_EVIDENCE_STORAGE_REQUEST_TIMEOUT: 5s
+      OBSERVA_RUSTFS_ACCESS_KEY: ${OBSERVA_RUSTFS_ACCESS_KEY:?set OBSERVA_RUSTFS_ACCESS_KEY}
+      OBSERVA_RUSTFS_SECRET_KEY: ${OBSERVA_RUSTFS_SECRET_KEY:?set OBSERVA_RUSTFS_SECRET_KEY}
     volumes:
       - observa_vault_token:/vault-token:ro
     depends_on:
@@ -35,9 +202,55 @@ services:
         condition: service_completed_successfully
       rustfs-bucket-init:
         condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/health/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+    networks:
+      - observa-net
+
+  envoy:
+    container_name: observa-envoy
+    build:
+      context: ../..
+      dockerfile: deploy/gateway/Dockerfile
+    restart: unless-stopped
+    environment:
+      OBSERVA_JWT_ISSUER: ${OBSERVA_JWT_ISSUER:-https://pahalsso.nimblelos.com/}
+      OBSERVA_JWT_AUDIENCE: ${OBSERVA_JWT_AUDIENCE:-observa-gateway}
+      OBSERVA_JWKS_URL: ${OBSERVA_JWKS_URL:-https://pahalsso.nimblelos.com/oidc/jwks}
+      OBSERVA_JWKS_HOST: ${OBSERVA_JWKS_HOST:-pahalsso.nimblelos.com}
+      OBSERVA_JWKS_PORT: ${OBSERVA_JWKS_PORT:-443}
+      OBSERVA_CORS_ALLOWED_ORIGIN: ${OBSERVA_CORS_ALLOWED_ORIGIN:-http://localhost:5173}
+    volumes:
+      - ../gateway/envoy.yaml:/etc/envoy/envoy.yaml:ro
+      - ${OBSERVA_GATEWAY_TLS_CERT_FILE:-../gateway/local/tls.crt}:/etc/envoy/certs/tls.crt:ro
+      - ${OBSERVA_GATEWAY_TLS_KEY_FILE:-../gateway/local/tls.key}:/etc/envoy/certs/tls.key:ro
+    ports:
+      - "0.0.0.0:8443:8443"
+    depends_on:
+      ingestion:
+        condition: service_healthy
+      ratelimit:
+        condition: service_started
+    healthcheck:
+      test: ["CMD-SHELL", "curl --fail --silent http://127.0.0.1:9901/ready >/dev/null"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+    networks:
+      - observa-net
 
 volumes:
   observa_vault_token:
   observa_ratelimit_config:
   observa_rustfs_data:
     driver: local
+
+networks:
+  observa-net:
+    name: observa-server-net
+    driver: bridge

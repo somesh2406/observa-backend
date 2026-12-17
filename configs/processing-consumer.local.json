@@ -1,0 +1,63 @@
+{
+  "service": "observa-processing-consumer",
+  "environment": "development",
+  "http": {
+    "address": "0.0.0.0:8081",
+    "read_header_timeout": "5s",
+    "shutdown_timeout": "2m"
+  },
+  "kafka": {
+    "brokers": ["kafka:29092"],
+    "sasl_mechanism": "",
+    "tls": false
+  },
+  "vault": {
+    "enabled": false
+  },
+  "iceberg": {
+    "enabled": true,
+    "catalog_uri": "http://polaris:8181/api/catalog",
+    "catalog_name": "polaris",
+    "warehouse": "observa_local",
+    "namespace": "observa",
+    "table": "events",
+    "client_id": "observa-processing-consumer-local",
+    "client_secret_env": "OBSERVA_POLARIS_PROCESSING_CLIENT_SECRET",
+    "s3_bucket": "observa-warehouse"
+  },
+  "clickhouse": {
+    "enabled": true,
+    "endpoint": "http://clickhouse:8123",
+    "database": "observa",
+    "table": "normalized_events",
+    "username": "observa",
+    "password_env": "OBSERVA_CLICKHOUSE_PASSWORD",
+    "request_timeout": "10s",
+    "max_batch_rows": 1000
+  },
+  "consumer": {
+    "group_id": "observa-processing-consumer-local",
+    "topics": ["observa.events.v1"],
+    "client_id": "observa-processing-consumer",
+    "min_fetch_bytes": 1,
+    "max_fetch_bytes": 16777216,
+    "max_fetch_partition_bytes": 4194304,
+    "max_concurrent_fetches": 2,
+    "session_timeout": "45s",
+    "heartbeat_interval": "3s",
+    "rebalance_timeout": "2m",
+    "fetch_max_wait": "500ms",
+    "start_offset": "earliest",
+    "dry_run": false,
+    "dlq_topic": "observa.events.dlq.v1",
+    "max_attempts": 3,
+    "retry_initial_backoff": "500ms",
+    "retry_max_backoff": "5s",
+    "attempt_timeout": "20s"
+  },
+  "logger": {
+    "level": "info",
+    "format": "json",
+    "add_source": false
+  }
+}

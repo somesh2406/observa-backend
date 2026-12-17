@@ -1,0 +1,53 @@
+{
+  "service": "observa-query-service",
+  "environment": "development",
+  "http": {
+    "address": "127.0.0.1:8082",
+    "read_header_timeout": "5s",
+    "read_timeout": "10s",
+    "write_timeout": "20s",
+    "idle_timeout": "60s",
+    "shutdown_timeout": "20s",
+    "request_timeout": "12s",
+    "max_header_bytes": 16384
+  },
+  "clickhouse": {
+    "endpoint": "http://127.0.0.1:8123",
+    "database": "observa",
+    "table": "normalized_events",
+    "username": "observa",
+    "password_env": "OBSERVA_CLICKHOUSE_PASSWORD",
+    "tls": {
+      "ca_file": "",
+      "server_name": "",
+      "insecure_skip_verify": false
+    },
+    "dial_timeout": "3s",
+    "query_timeout": "10s",
+    "max_open_connections": 16,
+    "max_idle_connections": 8,
+    "idle_connection_timeout": "90s",
+    "max_concurrent_queries": 8,
+    "queue_timeout": "1s",
+    "max_memory_usage_bytes": 1073741824,
+    "max_rows_to_read": 0
+  },
+  "pagination": {
+    "default_limit": 50,
+    "max_limit": 200,
+    "default_time_range": "168h",
+    "max_time_range": "744h"
+  },
+  "session": {
+    "inactivity_timeout": "30m"
+  },
+  "security": {
+    "tenant_header": "X-Observa-Tenant",
+    "trusted_proxy_cidrs": ["127.0.0.1/32", "::1/128"]
+  },
+  "logger": {
+    "level": "info",
+    "format": "json",
+    "add_source": false
+  }
+}

@@ -15,8 +15,8 @@
     "endpoint": "http://127.0.0.1:8123",
     "database": "observa",
     "table": "normalized_events",
-    "username": "observa",
-    "password_env": "OBSERVA_CLICKHOUSE_PASSWORD",
+    "username": "observa_query",
+    "password_env": "OBSERVA_CLICKHOUSE_QUERY_PASSWORD",
     "tls": {
       "ca_file": "",
       "server_name": "",
@@ -44,6 +44,10 @@
   "security": {
     "tenant_header": "X-Observa-Tenant",
     "trusted_proxy_cidrs": ["127.0.0.1/32", "::1/128"]
+  },
+  "development": {
+    "allow_unauthenticated": true,
+    "tenant_id": "tenant-local-test"
   },
   "logger": {
     "level": "info",

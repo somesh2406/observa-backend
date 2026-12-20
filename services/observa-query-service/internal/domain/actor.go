@@ -39,11 +39,14 @@ type ActorAggregate struct {
 
 // ActorDetail is the actor details response.
 type ActorDetail struct {
-	Actor              ActorInfo       `json:"actor"`
-	ActivitySummary    ActorActivity   `json:"activity_summary"`
-	SessionSummary     ActorSessions   `json:"session_summary"`
-	MostRecentActivity *Activity       `json:"most_recent_activity"`
-	CurrentSession     *SessionSummary `json:"current_session"`
+	Actor              ActorInfo     `json:"actor"`
+	ActivitySummary    ActorActivity `json:"activity_summary"`
+	SessionSummary     ActorSessions `json:"session_summary"`
+	MostRecentActivity *Activity     `json:"most_recent_activity"`
+	// MostRecentSession is the session of the actor's latest event that
+	// carries a session_id, whether or not it is still active (see its
+	// status). Null when none of the actor's events has a session.
+	MostRecentSession *SessionSummary `json:"most_recent_session"`
 }
 
 // ActorInfo is the identity the stored events provide for an actor. The

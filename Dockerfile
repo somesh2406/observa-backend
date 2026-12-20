@@ -12,6 +12,7 @@ COPY libs/eventcontract ./libs/eventcontract
 COPY services/ingestion ./services/ingestion
 # go.work lists every workspace module; all of them must be present for any build.
 COPY services/processing-consumer ./services/processing-consumer
+COPY services/observa-query-service ./services/observa-query-service
 
 # Build the ingestion executable
 FROM build-base AS ingestion-build
@@ -45,6 +46,17 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     -ldflags="-s -w" \
     -o /out/processing-consumer \
     ./services/processing-consumer/cmd/processing-consumer
+
+# Build the query service executable
+FROM build-base AS query-service-build
+
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=linux go build \
+    -trimpath \
+    -ldflags="-s -w" \
+    -o /out/observa-query-service \
+    ./services/observa-query-service/cmd/observa-query-service
 
 # Shared minimal runtime base
 FROM alpine:3.22 AS runtime-base
@@ -86,3 +98,14 @@ COPY --chown=observa:observa configs/processing-consumer.local.json /app/configs
 EXPOSE 8081
 
 ENTRYPOINT ["/usr/local/bin/processing-consumer"]
+
+# Query service runtime image
+FROM runtime-base AS query-service
+
+COPY --from=query-service-build --chown=observa:observa /out/observa-query-service /usr/local/bin/observa-query-service
+COPY --chown=observa:observa configs/observa-query-service.local.json /app/configs/observa-query-service.local.json
+
+# API (/api/v1/...) and health endpoints (/health/live, /health/ready).
+EXPOSE 8082
+
+ENTRYPOINT ["/usr/local/bin/observa-query-service"]

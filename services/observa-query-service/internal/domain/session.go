@@ -2,8 +2,8 @@ package domain
 
 import "time"
 
-// SessionStatus is derived from the latest event time; the contract has no
-// session-end event, so "completed" cannot be observed.
+// SessionStatus is derived from the session's latest event time; the
+// contract has no session-end event, so "completed" cannot be observed.
 type SessionStatus string
 
 const (
@@ -32,25 +32,42 @@ func StatusAt(lastActivity, asOf time.Time, inactivity time.Duration) SessionSta
 }
 
 // MaxListedValues bounds the per-session and per-actor value lists
-// (source applications, application ids) returned in summaries.
+// (actor ids, source applications, application ids, source ids) returned in
+// summaries. Each list holds the lexicographically smallest distinct values,
+// so the same data always yields the same list.
 const MaxListedValues = 10
 
-// Derive sets the values computed from the stored time boundaries.
+// Derive sets the values computed from the stored time boundaries. Status
+// uses LatestEventAt (the session's latest event overall) when the store
+// provided it, so a listing window that ends in the past cannot make an
+// ongoing session look inactive.
 func (s *SessionSummary) Derive(asOf time.Time, inactivity time.Duration) {
 	s.DurationMS = s.LastActivityAt.Sub(s.StartedAt).Milliseconds()
-	s.Status = StatusAt(s.LastActivityAt, asOf, inactivity)
+	latest := s.LastActivityAt
+	if s.LatestEventAt.After(latest) {
+		latest = s.LatestEventAt
+	}
+	s.Status = StatusAt(latest, asOf, inactivity)
 }
 
 // SessionSummary is one session reconstructed from the events that carry
-// its session_id. Counts are distinct events (duplicates removed).
+// its session_id. Counts are distinct events (duplicates removed). In a
+// windowed listing, every field except Status covers only the events
+// inside the window.
 type SessionSummary struct {
 	SessionID string `json:"session_id"`
 	// ActorID is the user_id of the latest event in the session that has
-	// one; null when no event in the session identifies an actor.
+	// one; null when no event in the session identifies an actor. A session
+	// may contain several actors (ActorCount, ActorIDs); events without a
+	// user_id are never attributed to one.
 	ActorID    *string `json:"actor_id"`
 	ActorCount uint64  `json:"actor_count"`
-	// SourceApplications and ApplicationIDs hold up to MaxListedValues
-	// distinct values, sorted.
+	// ActorIDs, SourceApplications and ApplicationIDs hold the
+	// MaxListedValues lexicographically smallest distinct values, sorted.
+	// ActorCount is the authoritative total: ActorIDs is complete exactly
+	// when len(ActorIDs) == ActorCount. ActorID (the latest actor) is not
+	// necessarily in a truncated ActorIDs.
+	ActorIDs           []string      `json:"actor_ids"`
 	SourceApplications []string      `json:"source_applications"`
 	ApplicationIDs     []string      `json:"application_ids"`
 	StartedAt          time.Time     `json:"started_at"`
@@ -59,6 +76,10 @@ type SessionSummary struct {
 	Status             SessionStatus `json:"status"`
 	ActivityCount      uint64        `json:"activity_count"`
 	FailureCount       uint64        `json:"failure_count"`
+
+	// LatestEventAt is the time of the session's latest event regardless
+	// of any listing window. It only feeds Status and is not serialized.
+	LatestEventAt time.Time `json:"-"`
 }
 
 // SessionSort selects the session ordering column.
@@ -78,8 +99,9 @@ type SessionListQuery struct {
 	SessionIDPrefix   string
 	SourceApplication string
 	Status            SessionStatus
-	// ActiveSince is the threshold for Status: sessions whose latest event
-	// is after it are active.
+	// ActiveSince is the threshold for Status: sessions with an event after
+	// it are active. The store evaluates it over all of the session's
+	// events, not only those inside Window.
 	ActiveSince time.Time
 	Sort        SessionSort
 	Order       SortOrder
@@ -135,6 +157,7 @@ type SessionInfo struct {
 	TenantID           TenantID      `json:"tenant_id"`
 	ActorID            *string       `json:"actor_id"`
 	ActorCount         uint64        `json:"actor_count"`
+	ActorIDs           []string      `json:"actor_ids"`
 	SourceApplications []string      `json:"source_applications"`
 	SourceIDs          []string      `json:"source_ids"`
 	ApplicationIDs     []string      `json:"application_ids"`

@@ -243,7 +243,8 @@ func TestValidationErrors(t *testing.T) {
 	_, cases["session in query"] = sessions.ListSessionActivities(ctx, "s", ActivityParams{SessionID: "other"})
 	_, cases["inverted window"] = sessions.ListSessionActivities(ctx, "s", ActivityParams{TimeParams: TimeParams{From: &later, To: &earlier}})
 	_, cases["out of range"] = sessions.ListSessionActivities(ctx, "s", ActivityParams{TimeParams: TimeParams{From: &ancient}})
-	_, cases["bad session id"] = sessions.ListSessionActivities(ctx, " s", ActivityParams{})
+	_, cases["bad session id"] = sessions.ListSessionActivities(ctx, strings.Repeat("s", 129), ActivityParams{})
+	_, cases["empty session id"] = sessions.GetSession(ctx, "")
 	_, cases["bad actor id"] = actors.GetActor(ctx, strings.Repeat("x", 200))
 	_, cases["bad sort"] = sessions.ListSessions(ctx, SessionListParams{Sort: "duration"})
 	_, cases["bad status"] = sessions.ListSessions(ctx, SessionListParams{Status: "completed"})
@@ -432,8 +433,8 @@ func TestGetActorAssemblesDetail(t *testing.T) {
 	if q := store.activityQueries[0]; q.Limit != 1 || q.Order != domain.Descending || q.Filter.ActorID != "u1" {
 		t.Errorf("most recent activity must be a bounded query: %+v", q)
 	}
-	if detail.CurrentSession == nil || detail.CurrentSession.Status != domain.SessionActive || detail.CurrentSession.DurationMS != 60000 {
-		t.Errorf("current session = %+v", detail.CurrentSession)
+	if detail.MostRecentSession == nil || detail.MostRecentSession.Status != domain.SessionActive || detail.MostRecentSession.DurationMS != 60000 {
+		t.Errorf("most recent session = %+v", detail.MostRecentSession)
 	}
 
 	if _, err := actors.GetActor(tenantCtx("other-tenant"), "u1"); !errors.Is(err, domain.ErrNotFound) {
@@ -478,5 +479,72 @@ func TestEmptyPageIsNotNull(t *testing.T) {
 	}
 	if page.Data == nil || len(page.Data) != 0 || page.Pagination.HasMore || page.Pagination.NextCursor != nil {
 		t.Errorf("empty page = %+v", page)
+	}
+}
+
+// Cursors are not signed, so values decoded from them are held to the same
+// policy as request parameters.
+func TestForgedCursorCannotWidenTheWindow(t *testing.T) {
+	store := &fakeStore{}
+	opts := testOptions()
+	actors := NewActorService(store, store, store, opts)
+	sessions := NewSessionService(store, store, opts)
+	ctx := tenantCtx("t")
+	position := domain.Position{Time: testNow, Key: "k"}
+	wide := domain.TimeWindow{From: testNow.Add(-365 * 24 * time.Hour), To: testNow}
+
+	actorFP := domain.Fingerprint("t", domain.OpListActors, "", "", "desc", "", "")
+	forged := domain.NewCursor(domain.OpListActors, actorFP, position).WithWindow(wide).Encode()
+	if _, err := actors.ListActors(ctx, ActorListParams{PageParams: PageParams{Cursor: forged}}); !errors.Is(err, domain.ErrInvalidCursor) {
+		t.Errorf("actor cursor wider than max_time_range: err = %v", err)
+	}
+	ok := domain.NewCursor(domain.OpListActors, actorFP, position).WithWindow(domain.TimeWindow{From: testNow.Add(-time.Hour), To: testNow}).Encode()
+	if _, err := actors.ListActors(ctx, ActorListParams{PageParams: PageParams{Cursor: ok}}); err != nil {
+		t.Errorf("valid cursor rejected: %v", err)
+	}
+
+	sessionFP := domain.Fingerprint("t", domain.OpListSessions, "", "", "", "", "last_activity_at", "desc", "", "")
+	for name, cursor := range map[string]string{
+		"wide window":    domain.NewCursor(domain.OpListSessions, sessionFP, position).WithWindow(wide).WithAsOf(testNow).Encode(),
+		"future as_of":   domain.NewCursor(domain.OpListSessions, sessionFP, position).WithWindow(domain.TimeWindow{From: testNow.Add(-time.Hour), To: testNow}).WithAsOf(testNow.Add(time.Hour)).Encode(),
+		"missing as_of":  domain.NewCursor(domain.OpListSessions, sessionFP, position).WithWindow(domain.TimeWindow{From: testNow.Add(-time.Hour), To: testNow}).Encode(),
+		"missing window": domain.NewCursor(domain.OpListSessions, sessionFP, position).WithAsOf(testNow).Encode(),
+	} {
+		if _, err := sessions.ListSessions(ctx, SessionListParams{PageParams: PageParams{Cursor: cursor}}); !errors.Is(err, domain.ErrInvalidCursor) {
+			t.Errorf("%s: err = %v, want ErrInvalidCursor", name, err)
+		}
+	}
+	if len(store.actorQueries) != 1 || len(store.sessionQueries) != 0 {
+		t.Errorf("rejected cursors must not reach the store: %d %d", len(store.actorQueries), len(store.sessionQueries))
+	}
+	// Control: the same fingerprint with a policy-conforming window works,
+	// so the rejections above are due to the policy.
+	valid := domain.NewCursor(domain.OpListSessions, sessionFP, position).WithWindow(domain.TimeWindow{From: testNow.Add(-time.Hour), To: testNow}).WithAsOf(testNow).Encode()
+	if _, err := sessions.ListSessions(ctx, SessionListParams{PageParams: PageParams{Cursor: valid}}); err != nil {
+		t.Errorf("valid session cursor rejected: %v", err)
+	}
+
+	// Actor-scoped session listings have no max_time_range, so a long
+	// frozen window is legitimate there.
+	actorSessionFP := domain.Fingerprint("t", domain.OpListSessions, "u1", "", "", "", "last_activity_at", "desc", "", "")
+	long := domain.NewCursor(domain.OpListSessions, actorSessionFP, position).WithWindow(wide).WithAsOf(testNow).Encode()
+	if _, err := sessions.ListActorSessions(ctx, "u1", SessionListParams{PageParams: PageParams{Cursor: long}}); err != nil {
+		t.Errorf("actor-scoped cursor with a long window: %v", err)
+	}
+}
+
+func TestStatusUsesTheSessionsLatestEvent(t *testing.T) {
+	// The listing window ended long ago, but the session has a newer event.
+	store := &fakeStore{sessions: []domain.SessionSummary{{
+		SessionID: "s1", StartedAt: testNow.Add(-5 * time.Hour), LastActivityAt: testNow.Add(-4 * time.Hour),
+		LatestEventAt: testNow.Add(-time.Minute),
+	}}}
+	to := testNow.Add(-3 * time.Hour)
+	page, err := NewSessionService(store, store, testOptions()).ListSessions(tenantCtx("t"), SessionListParams{TimeParams: TimeParams{To: &to}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.Data[0].Status != domain.SessionActive || page.Data[0].DurationMS != int64(time.Hour/time.Millisecond) {
+		t.Errorf("summary = %+v", page.Data[0])
 	}
 }

@@ -152,3 +152,30 @@ func TestValidationErrorWrapsInvalidArgument(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestValidContextIdentifierFollowsTheContract(t *testing.T) {
+	for _, ok := range []string{"u1", " padded ", `CORP\tsmith`, "tab\there", "a/b", strings.Repeat("é", 128)} {
+		if !ValidContextIdentifier(ok) {
+			t.Errorf("%q is a legal context identifier", ok)
+		}
+	}
+	for _, bad := range []string{"", strings.Repeat("x", 129), "\xff"} {
+		if ValidContextIdentifier(bad) {
+			t.Errorf("%q must be rejected", bad)
+		}
+	}
+}
+
+func TestDeriveUsesLatestEventForStatus(t *testing.T) {
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	s := SessionSummary{StartedAt: now.Add(-3 * time.Hour), LastActivityAt: now.Add(-2 * time.Hour), LatestEventAt: now.Add(-time.Minute)}
+	s.Derive(now, 30*time.Minute)
+	if s.Status != SessionActive || s.DurationMS != int64(time.Hour/time.Millisecond) {
+		t.Errorf("got %s %d: status follows the latest event, duration the summarized events", s.Status, s.DurationMS)
+	}
+	idle := SessionSummary{StartedAt: now.Add(-3 * time.Hour), LastActivityAt: now.Add(-2 * time.Hour)}
+	idle.Derive(now, 30*time.Minute)
+	if idle.Status != SessionInactive {
+		t.Errorf("without LatestEventAt the last activity decides: %s", idle.Status)
+	}
+}

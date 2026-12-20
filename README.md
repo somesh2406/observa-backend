@@ -2,7 +2,8 @@
 
 Observa collects product and business events from client applications and stores
 them durably for analysis. This repository contains the server side: the edge
-gateway, the ingestion API, the event pipeline and the storage sinks.
+gateway, the ingestion API, the event pipeline, the storage sinks and a
+read-only query API.
 
 ## What is implemented
 
@@ -12,12 +13,12 @@ gateway, the ingestion API, the event pipeline and the storage sinks.
 | Ingestion service | [`services/ingestion`](services/ingestion/README.md) | `POST /v1/events`: validates events, stores raw evidence, publishes to Kafka |
 | Kafka topic provisioner | [`services/ingestion`](services/ingestion/README.md#kafka-topic-provisioner) | Creates and verifies Kafka topics from a declarative catalogue |
 | Processing consumer | [`services/processing-consumer`](services/processing-consumer/README.md) | Consumes Kafka, writes events to Iceberg and ClickHouse, routes bad records to a DLQ |
+| Query service | [`services/observa-query-service`](services/observa-query-service/README.md) | `GET /api/v1/actors`, `GET /api/v1/sessions`, `GET /api/v1/dashboard/overview`: read-only actor and session journeys and dashboard aggregates from ClickHouse |
 | Event contract library | [`libs/eventcontract`](libs/eventcontract/README.md) | Go implementation of the Observa CloudEvents v1 profile |
 | Event contract schemas | [`schemas`](schemas) | JSON Schemas for the same contract |
 | Local environment | [`deploy/local`](deploy/local/README.md) | Docker Compose stack for the complete pipeline |
 
-**Not implemented:** a query/read API. Gateway templates and test scripts refer to
-one, but no such service exists in this repository. See
+Current limitations are listed under
 [Known gaps](docs/architecture.md#known-gaps).
 
 ## How it fits together
@@ -32,6 +33,8 @@ flowchart LR
     P --> IC[(Iceberg table<br/>Polaris catalog + RustFS)]
     P --> CH[(ClickHouse)]
     P -->|permanent failures| D[(observa.events.dlq.v1)]
+    E -->|GET /api/v1/*| Q[Query service]
+    Q -->|read-only| CH
 ```
 
 See [docs/architecture.md](docs/architecture.md) for the full design.
@@ -41,7 +44,7 @@ See [docs/architecture.md](docs/architecture.md) for the full design.
 | Read this | When you need to |
 |---|---|
 | [Architecture](docs/architecture.md) | Understand the components, data flow, guarantees and design decisions |
-| [Data contracts](docs/data-contracts.md) | Produce or consume events, Kafka records or stored tables |
+| [Data contracts](docs/data-contracts.md) | Produce or consume events, Kafka records, stored tables or query API responses |
 | [Local environment](deploy/local/README.md) | Run the full stack on your machine |
 | Service READMEs (table above) | Configure, run, test or change one component |
 
@@ -57,9 +60,10 @@ schemas/               Event contract JSON Schemas
 scripts/               Schema validation and integration test scripts
 services/ingestion/    Ingestion API and Kafka topic provisioner (Go module)
 services/processing-consumer/  Kafka-to-Iceberg/ClickHouse consumer (Go module)
+services/observa-query-service/  Read-only actor/session query API (Go module)
 tests/fixtures/        Contract test cases shared by the schema validator
 Dockerfile             Multi-stage build for all Go binaries
-go.work                Go workspace tying the three modules together
+go.work                Go workspace tying the four modules together
 ```
 
 ## Quick start

@@ -145,7 +145,11 @@ func accessLog(logger *slog.Logger, next http.Handler) http.Handler {
 // came from the gateway, so it is honoured only from a peer inside
 // trustedProxies; any other peer is rejected before the header is read.
 // The service must not be reachable except through the gateway.
-func TenantScope(header string, trustedProxies []netip.Prefix, logger *slog.Logger) func(http.Handler) http.Handler {
+//
+// developmentTenant, when non-empty, replaces the header: every request is
+// scoped to that configured tenant. Config validation allows this only in
+// the development environment. The peer check still applies.
+func TenantScope(header string, trustedProxies []netip.Prefix, developmentTenant string, logger *slog.Logger) func(http.Handler) http.Handler {
 	canonical := http.CanonicalHeaderKey(header)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -153,6 +157,10 @@ func TenantScope(header string, trustedProxies []netip.Prefix, logger *slog.Logg
 				logger.LogAttrs(r.Context(), slog.LevelWarn, "request from untrusted peer rejected",
 					slog.String("request_id", requestid.From(r.Context())))
 				handler.WriteError(w, r, http.StatusForbidden, "untrusted_peer", "Requests must arrive through the trusted gateway")
+				return
+			}
+			if developmentTenant != "" {
+				scope(w, r, next, developmentTenant)
 				return
 			}
 			values := r.Header.Values(canonical)
@@ -165,12 +173,17 @@ func TenantScope(header string, trustedProxies []netip.Prefix, logger *slog.Logg
 				handler.WriteError(w, r, http.StatusUnauthorized, "missing_tenant_identity", "A verified tenant identity is required")
 				return
 			}
-			if info, ok := r.Context().Value(requestLogKey{}).(*requestLog); ok {
-				info.tenant = tenant
-			}
-			next.ServeHTTP(w, r.WithContext(domain.WithTenant(r.Context(), domain.TenantID(tenant))))
+			scope(w, r, next, tenant)
 		})
 	}
+}
+
+// scope runs next with tenant as the request's authorized tenant.
+func scope(w http.ResponseWriter, r *http.Request, next http.Handler, tenant string) {
+	if info, ok := r.Context().Value(requestLogKey{}).(*requestLog); ok {
+		info.tenant = tenant
+	}
+	next.ServeHTTP(w, r.WithContext(domain.WithTenant(r.Context(), domain.TenantID(tenant))))
 }
 
 func peerTrusted(remoteAddr string, trusted []netip.Prefix) bool {

@@ -27,7 +27,13 @@ type actorRow struct {
 
 // ListActors returns up to q.Limit actors ordered by last activity, with
 // summaries computed over events inside q.Window.
+//
+// Like ListSessions it runs in two phases within one statement: a ranking
+// subquery groups the window's rows by user_id with only max/countIf,
+// applies filters, keyset and order, and returns the page's actor ids; the
+// outer query computes the uniqExact counts for those actors only.
 func (r *ActorRepository) ListActors(ctx context.Context, q domain.ActorListQuery) ([]domain.ActorSummary, error) {
+	table := r.client.Table()
 	b := newBuilder(q.Tenant)
 	b.where = append(b.where, "user_id != ''")
 	b.window(&q.Window.From, &q.Window.To)
@@ -36,16 +42,20 @@ func (r *ActorRepository) ListActors(ctx context.Context, q domain.ActorListQuer
 	}
 	if q.HasSessions != nil {
 		if *q.HasSessions {
-			b.having = append(b.having, "session_count > 0")
+			b.having = append(b.having, "countIf(session_id != '') > 0")
 		} else {
-			b.having = append(b.having, "session_count = 0")
+			b.having = append(b.having, "countIf(session_id != '') = 0")
 		}
 	}
 	if q.After != nil {
-		b.having = append(b.having, b.keyset("last_activity_at", "user_id", "String", q.Order, *q.After))
+		b.having = append(b.having, b.keyset("max(event_time)", "user_id", "String", q.Order, *q.After))
 	}
 
 	dir := direction(q.Order)
+	rank := "SELECT user_id\n  FROM " + table + b.whereSQL() +
+		"\n  GROUP BY user_id" + b.havingSQL() +
+		"\n  ORDER BY max(event_time) " + dir + ", user_id " + dir + b.limitSQL(q.Limit)
+
 	sql := `SELECT
     user_id,
     min(event_time) AS first_activity_at,
@@ -53,9 +63,9 @@ func (r *ActorRepository) ListActors(ctx context.Context, q domain.ActorListQuer
     uniqExact(dedup_key) AS activity_count,
     uniqExactIf(session_id, session_id != '') AS session_count,
     uniqExactIf(dedup_key, outcome = 'failed') AS failure_count
-FROM ` + r.client.Table() + b.whereSQL() +
-		"\nGROUP BY user_id" + b.havingSQL() +
-		"\nORDER BY last_activity_at " + dir + ", user_id " + dir + b.limitSQL(q.Limit)
+FROM ` + table + b.whereSQL() + "\n  AND user_id IN (\n  " + rank + ")" +
+		"\nGROUP BY user_id" +
+		"\nORDER BY last_activity_at " + dir + ", user_id " + dir
 
 	rows, err := query[actorRow](ctx, r.client, statement{op: "list_actors", sql: sql, params: b.params})
 	if err != nil {
@@ -96,8 +106,8 @@ func (r *ActorRepository) GetActor(ctx context.Context, tenant domain.TenantID, 
     max(event_time) AS last_activity_at,
     uniqExactIf(session_id, session_id != '') AS session_count,
     uniqExactIf(dedup_key, session_id = '') AS activities_without_session,
-    argMaxIf(session_id, event_time, session_id != '') AS latest_session_id,
-    arraySort(groupUniqArray(` + listedValues + `)(event_source)) AS source_applications,` + breakdownColumns + `
+    argMaxIf(session_id, ` + latestOrder + `, session_id != '') AS latest_session_id,
+    ` + boundedList + `(` + listedValues + `)(event_source) AS source_applications,` + breakdownColumns + `
 FROM ` + r.client.Table() + b.whereSQL()
 
 	rows, err := query[actorDetailRow](ctx, r.client, statement{op: "get_actor", sql: sql, params: b.params})

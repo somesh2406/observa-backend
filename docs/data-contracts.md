@@ -9,6 +9,7 @@ through the system.
 - [4. Dead-letter record](#4-dead-letter-record)
 - [5. Iceberg table](#5-iceberg-table)
 - [6. ClickHouse table](#6-clickhouse-table)
+- [7. Query API responses](#7-query-api-responses)
 
 ## 1. Event (HTTP request body)
 
@@ -184,3 +185,34 @@ rejects events outside that range before writing either sink.
 
 Duplicates are visible until ClickHouse merges parts. Queries that must see
 each event once should use `FINAL` or aggregate by `dedup_key`.
+
+Readers: the query service connects as `observa_query`
+([`users.d/observa-query.xml`](../deploy/local/clickhouse/users.d/observa-query.xml)),
+which has `SELECT` on this table only and a `readonly=2` profile.
+
+## 7. Query API responses
+
+Served by the [query service](../services/observa-query-service/README.md)
+under `/api/v1/`, as `application/json` with `Cache-Control: no-store`. The
+service README is the full reference for endpoints, parameters, fields and
+their mapping to the columns above. The shapes below are what every client
+depends on.
+
+| Shape | Members |
+|---|---|
+| Listing | `data` (array, never `null`); `pagination` `{next_cursor, has_more, limit}`; `window` `{from, to}` only on tenant-wide `/actors` and `/sessions` |
+| Actor detail | `actor`, `activity_summary`, `session_summary`, `most_recent_activity`, `most_recent_session` |
+| Session detail | `session`, `time_boundaries`, `activity_summary` |
+| Dashboard overview | `window`, `summary`, `activity_trend` (one entry per UTC day, never `null`), `category_breakdown`, `outcome_breakdown` |
+| Error | `{"error": {"code", "message", "request_id"}}` |
+
+Rules:
+
+- Timestamps are RFC 3339 in UTC with up to nanosecond precision. Time
+  windows are half-open, `[from, to)`.
+- Nullable fields are always present, as `null`. Arrays are never `null`.
+- `next_cursor` is opaque. It is valid only with the same tenant, endpoint and
+  filters; only `limit` may change between pages.
+- Activity `category` is `event_type` without the `com.observa.` prefix, and
+  `application_id` is the event's `business_application_id`.
+- `attributes` is returned exactly as the producer sent it.

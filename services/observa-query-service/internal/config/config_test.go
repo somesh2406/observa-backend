@@ -218,3 +218,51 @@ func TestDurationJSON(t *testing.T) {
 		t.Error("numeric duration must be rejected")
 	}
 }
+
+func TestDevelopmentTenantMode(t *testing.T) {
+	c := validConfig()
+	c.Environment = "development"
+	c.Development = DevelopmentConfig{AllowUnauthenticated: true, TenantID: "tenant-local-test"}
+	if err := c.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	if c.DevelopmentTenant() != "tenant-local-test" {
+		t.Errorf("DevelopmentTenant = %q", c.DevelopmentTenant())
+	}
+
+	prod := c
+	prod.Environment = "production"
+	prod.ClickHouse.Endpoint = "https://ch:8443"
+	if err := prod.Validate(); err == nil {
+		t.Error("unauthenticated mode must be rejected outside development")
+	}
+	if prod.DevelopmentTenant() != "" {
+		t.Error("no development tenant may be used outside development")
+	}
+
+	missing := c
+	missing.Development.TenantID = " "
+	if err := missing.Validate(); err == nil {
+		t.Error("a valid development.tenant_id is required")
+	}
+
+	disabled := c
+	disabled.Development.AllowUnauthenticated = false
+	if disabled.DevelopmentTenant() != "" {
+		t.Error("development tenant must be unused when the mode is disabled")
+	}
+
+	env := map[string]string{"OBSERVA_QUERY_DEVELOPMENT_ALLOW_UNAUTHENTICATED": "false", "OBSERVA_QUERY_DEVELOPMENT_TENANT_ID": "t2"}
+	if err := applyEnv(&c, func(k string) (string, bool) { v, ok := env[k]; return v, ok }); err != nil {
+		t.Fatal(err)
+	}
+	if c.Development.AllowUnauthenticated || c.Development.TenantID != "t2" {
+		t.Errorf("development overrides not applied: %+v", c.Development)
+	}
+	bad := func(k string) (string, bool) {
+		return "maybe", k == "OBSERVA_QUERY_DEVELOPMENT_ALLOW_UNAUTHENTICATED"
+	}
+	if err := applyEnv(&c, bad); err == nil {
+		t.Error("invalid boolean override must fail")
+	}
+}

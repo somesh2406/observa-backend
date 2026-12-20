@@ -159,9 +159,12 @@ func optionalWindow(t TimeParams, now time.Time) (*domain.TimeWindow, error) {
 	return &w, nil
 }
 
+// validateIdentifier applies the event contract's rule for context
+// identifiers, so every stored actor, session and application id can be
+// addressed (see domain.ValidContextIdentifier).
 func validateIdentifier(field, value string) error {
-	if !domain.ValidIdentifier(value) {
-		return domain.Invalid(field, fmt.Sprintf("must be 1-%d characters without control characters or surrounding whitespace", domain.MaxIdentifierLength))
+	if !domain.ValidContextIdentifier(value) {
+		return domain.Invalid(field, fmt.Sprintf("must be 1-%d characters", domain.MaxIdentifierLength))
 	}
 	return nil
 }
@@ -193,6 +196,36 @@ func buildPage[T any](items []T, limit int, cursorFor func(T) domain.Cursor) dom
 		page.Pagination.NextCursor = &next
 	}
 	return page
+}
+
+// maxCursorClockSkew tolerates clock differences between service instances
+// when a cursor issued by one is presented to another.
+const maxCursorClockSkew = time.Minute
+
+// cursorWindow returns the window frozen in c, or nil if it has none.
+// Cursors are not signed, so a window read back from one is held to the
+// same policy as a caller-supplied window: inside the storable range and,
+// for tenant-wide listings (bounded), no wider than MaxTimeRange. Without
+// this, an edited cursor could bypass max_time_range.
+func (o Options) cursorWindow(c *domain.Cursor, bounded bool) (*domain.TimeWindow, error) {
+	w, ok := c.WindowValue()
+	if !ok {
+		return nil, nil
+	}
+	if w.From.Before(minStoredTime) || w.To.After(maxStoredTime) || (bounded && w.To.Sub(w.From) > o.MaxTimeRange) {
+		return nil, fmt.Errorf("%w: cursor window violates the time range policy", domain.ErrInvalidCursor)
+	}
+	return &w, nil
+}
+
+// cursorAsOf returns the session-status reference time frozen in c. It
+// must be present and may not lie in the future.
+func cursorAsOf(c *domain.Cursor, now time.Time) (time.Time, error) {
+	asOf, ok := c.AsOfValue()
+	if !ok || asOf.Before(minStoredTime) || asOf.After(now.Add(maxCursorClockSkew)) {
+		return time.Time{}, domain.ErrInvalidCursor
+	}
+	return asOf, nil
 }
 
 // decodeCursor decodes an optional cursor bound to op and fingerprint.

@@ -59,8 +59,11 @@ static_resources:
                           allow_credentials: false
                           forward_not_matching_preflights: false
                       routes:
+                        # --- Query service (observa-query-service): read-only GET API ---
+                        # CORS preflight for the query API; enable together with
+                        # the envoy.filters.http.cors filter below.
                         # - match:
-                        #     prefix: "/v1/"
+                        #     prefix: "/api/v1/"
                         #     headers:
                         #       - name: ":method"
                         #         exact_match: OPTIONS
@@ -69,40 +72,62 @@ static_resources:
                         #       - name: access-control-request-method
                         #         present_match: true
                         #   route:
-                        #     cluster: query_api
+                        #     cluster: query_service
                         #     timeout: 3s
-                        # - match: { prefix: "/v1/applications/" }
-                        #   route:
-                        #     cluster: query_api
-                        #     timeout: 15s
-                        #     rate_limits:
-                        #       - actions:
-                        #           - generic_key:
-                        #               descriptor_value: query
-                        # - match: { prefix: "/v1/sessions/" }
-                        #   route:
-                        #     cluster: query_api
-                        #     timeout: 15s
-                        #     rate_limits:
-                        #       - actions:
-                        #           - generic_key:
-                        #               descriptor_value: query
-                        # - match: { prefix: "/v1/users/" }
-                        #   route:
-                        #     cluster: query_api
-                        #     timeout: 15s
-                        #     rate_limits:
-                        #       - actions:
-                        #           - generic_key:
-                        #               descriptor_value: query
-                        # - match: { prefix: "/v1/events/" }
-                        #   route:
-                        #     cluster: query_api
-                        #     timeout: 15s
-                        #     rate_limits:
-                        #       - actions:
-                        #           - generic_key:
-                        #               descriptor_value: query
+                        # The query service is scoped by tenant only (no source identity).
+                        # x-observa-tenant is removed from the client request before
+                        # authentication (header_mutation filter, per route): the
+                        # tenant must come from the validated JWT (jwt_authn
+                        # claim_to_headers) or, in local development, from the
+                        # service's development.tenant_id - never from the caller.
+                        - match:
+                            path_separated_prefix: "/api/v1/actors"
+                            headers: [{ name: ":method", string_match: { exact: GET } }]
+                          route:
+                            cluster: query_service
+                            timeout: 15s
+                            rate_limits:
+                              - actions:
+                                  - generic_key:
+                                      descriptor_value: query
+                          typed_per_filter_config:
+                            envoy.filters.http.header_mutation:
+                              "@type": type.googleapis.com/envoy.extensions.filters.http.header_mutation.v3.HeaderMutationPerRoute
+                              mutations:
+                                request_mutations:
+                                  - remove: x-observa-tenant
+                        - match:
+                            path_separated_prefix: "/api/v1/sessions"
+                            headers: [{ name: ":method", string_match: { exact: GET } }]
+                          route:
+                            cluster: query_service
+                            timeout: 15s
+                            rate_limits:
+                              - actions:
+                                  - generic_key:
+                                      descriptor_value: query
+                          typed_per_filter_config:
+                            envoy.filters.http.header_mutation:
+                              "@type": type.googleapis.com/envoy.extensions.filters.http.header_mutation.v3.HeaderMutationPerRoute
+                              mutations:
+                                request_mutations:
+                                  - remove: x-observa-tenant
+                        - match:
+                            path: "/api/v1/dashboard/overview"
+                            headers: [{ name: ":method", string_match: { exact: GET } }]
+                          route:
+                            cluster: query_service
+                            timeout: 15s
+                            rate_limits:
+                              - actions:
+                                  - generic_key:
+                                      descriptor_value: query
+                          typed_per_filter_config:
+                            envoy.filters.http.header_mutation:
+                              "@type": type.googleapis.com/envoy.extensions.filters.http.header_mutation.v3.HeaderMutationPerRoute
+                              mutations:
+                                request_mutations:
+                                  - remove: x-observa-tenant
                         - match:
                             {
                               path: "/v1/events",
@@ -115,6 +140,12 @@ static_resources:
                               - actions:
                                   - generic_key:
                                       descriptor_value: ingestion
+                        # Query service probes: /health/query/live, /health/query/ready.
+                        - match: { prefix: "/health/query/" }
+                          route:
+                            cluster: query_service
+                            timeout: 3s
+                            prefix_rewrite: "/health/"
                         - match: { prefix: "/health/" }
                           route: { cluster: ingestion, timeout: 3s }
                         - match: { prefix: "/" }
@@ -123,6 +154,13 @@ static_resources:
                   # - name: envoy.filters.http.cors
                   #   typed_config:
                   #     "@type": type.googleapis.com/envoy.extensions.filters.http.cors.v3.Cors
+                  # Strips the caller-supplied tenant header on routes that opt in via
+                  # typed_per_filter_config (the query routes). It must stay before
+                  # jwt_authn so that only claim_to_headers can set them.
+                  - name: envoy.filters.http.header_mutation
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.header_mutation.v3.HeaderMutation
+                      mutations: {}
                   # - name: envoy.filters.http.jwt_authn
                   #   typed_config:
                   #     "@type": type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.JwtAuthentication
@@ -146,6 +184,8 @@ static_resources:
                   #     rules:
                   #       - match: { prefix: "/v1/" }
                   #         requires: { provider_name: observa }
+                  #       - match: { prefix: "/api/v1/" }
+                  #         requires: { provider_name: observa }
                   #       - match: { prefix: "/" }
                   #         requires: { allow_missing: {} }
                   - name: envoy.filters.http.rate_limit
@@ -153,6 +193,11 @@ static_resources:
                       "@type": type.googleapis.com/envoy.extensions.filters.http.ratelimit.v3.RateLimit
                       domain: observa-ingestion
                       failure_mode_deny: true
+                      # Deadline for the rate-limit RPC. The filter does not use
+                      # grpc_service.timeout below; without this it defaults to
+                      # 20ms, and checks on a new HTTP/2 connection to the
+                      # ratelimit service then fail closed with a 500.
+                      timeout: 5s
                       rate_limit_service:
                         grpc_service:
                           envoy_grpc: { cluster_name: rate_limit_cluster }
@@ -180,24 +225,24 @@ static_resources:
               - endpoint:
                   address:
                     socket_address: { address: ingestion, port_value: 8080 }
-    # - name: query_api
-    #   type: STRICT_DNS
-    #   connect_timeout: 2s
-    #   lb_policy: ROUND_ROBIN
-    #   health_checks:
-    #     - timeout: 2s
-    #       interval: 5s
-    #       unhealthy_threshold: 3
-    #       healthy_threshold: 2
-    #       http_health_check:
-    #         path: "/health/ready"
-    #   load_assignment:
-    #     cluster_name: query_api
-    #     endpoints:
-    #       - lb_endpoints:
-    #           - endpoint:
-    #               address:
-    #                 socket_address: { address: query-api, port_value: 8082 }
+    - name: query_service
+      type: STRICT_DNS
+      connect_timeout: 2s
+      lb_policy: ROUND_ROBIN
+      health_checks:
+        - timeout: 2s
+          interval: 5s
+          unhealthy_threshold: 3
+          healthy_threshold: 2
+          http_health_check:
+            path: "/health/ready"
+      load_assignment:
+        cluster_name: query_service
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address: { address: query-service, port_value: 8082 }
     - name: rate_limit_cluster
       type: STRICT_DNS
       connect_timeout: 1s

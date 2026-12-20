@@ -94,11 +94,25 @@ func (r *ActivityRepository) ListActivities(ctx context.Context, q domain.Activi
 		b.where = append(b.where, b.keyset("event_time", "dedup_key", "String", q.Order, *q.After))
 	}
 
+	table := r.client.Table()
 	dir := direction(q.Order)
-	sql := "SELECT" + activityColumns + "\nFROM " + r.client.Table() + b.whereSQL() +
-		// version DESC keeps the copy ReplacingMergeTree would keep.
-		"\nORDER BY event_time " + dir + ", dedup_key " + dir + ", version DESC" +
-		"\nLIMIT 1 BY dedup_key" + b.limitSQL(q.Limit)
+	where := b.whereSQL()
+	order := "\nORDER BY event_time " + dir + ", dedup_key " + dir
+	limit := b.limitSQL(q.Limit)
+
+	sql := "SELECT" + activityColumns + "\nFROM " + table + where
+	if f.SessionID == "" {
+		// Actor-scoped pages: an actor's history is unbounded, and sorting
+		// it with event_json attached read every one of the actor's raw
+		// events per page. The page's dedup_keys are chosen first from
+		// narrow columns; full rows are then fetched by dedup_key, which is
+		// in the sorting key. Session-scoped pages are small, and the
+		// direct query measured faster for them.
+		page := "SELECT dedup_key\n  FROM " + table + where + order + "\n  LIMIT 1 BY dedup_key" + limit
+		sql += "\n  AND dedup_key IN (\n  " + page + ")"
+	}
+	// version DESC keeps the copy ReplacingMergeTree would keep.
+	sql += order + ", version DESC" + "\nLIMIT 1 BY dedup_key" + limit
 
 	rows, err := query[activityRow](ctx, r.client, statement{op: "list_activities", sql: sql, params: b.params})
 	if err != nil {

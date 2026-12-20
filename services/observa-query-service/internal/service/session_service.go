@@ -2,9 +2,15 @@ package service
 
 import (
 	"context"
+	"fmt"
+	"unicode/utf8"
 
 	"github.com/observa-platform/observa/services/observa-query-service/internal/domain"
 )
+
+// maxSourceLength is the event contract's limit for the CloudEvents source,
+// which is stored as event_source and filtered as source_application.
+const maxSourceLength = 512
 
 // SessionService answers "what happened during this session".
 type SessionService struct {
@@ -67,8 +73,8 @@ func (s *SessionService) ListSessions(ctx context.Context, params SessionListPar
 	if err := validateOptionalIdentifier("q", params.Query); err != nil {
 		return empty, err
 	}
-	if params.SourceApplication != "" && len(params.SourceApplication) > 512 {
-		return empty, domain.Invalid("source_application", "must be at most 512 characters")
+	if params.SourceApplication != "" && utf8.RuneCountInString(params.SourceApplication) > maxSourceLength {
+		return empty, domain.Invalid("source_application", fmt.Sprintf("must be at most %d characters", maxSourceLength))
 	}
 	var status domain.SessionStatus
 	if params.Status != "" {
@@ -91,14 +97,13 @@ func (s *SessionService) ListSessions(ctx context.Context, params SessionListPar
 	asOf := s.opts.now()
 	var window *domain.TimeWindow
 	if cursor != nil {
-		frozenAsOf, ok := cursor.AsOfValue()
-		if !ok {
-			return empty, domain.ErrInvalidCursor
+		if asOf, err = cursorAsOf(cursor, asOf); err != nil {
+			return empty, err
 		}
-		asOf = frozenAsOf
-		if w, ok := cursor.WindowValue(); ok {
-			window = &w
-		} else if params.ActorID == "" {
+		if window, err = s.opts.cursorWindow(cursor, params.ActorID == ""); err != nil {
+			return empty, err
+		}
+		if window == nil && params.ActorID == "" {
 			return empty, domain.ErrInvalidCursor
 		}
 	} else if params.ActorID == "" {
@@ -190,6 +195,7 @@ func (s *SessionService) GetSession(ctx context.Context, sessionID string) (*dom
 			TenantID:           tenant,
 			ActorID:            summary.ActorID,
 			ActorCount:         summary.ActorCount,
+			ActorIDs:           summary.ActorIDs,
 			SourceApplications: summary.SourceApplications,
 			SourceIDs:          agg.SourceIDs,
 			ApplicationIDs:     summary.ApplicationIDs,

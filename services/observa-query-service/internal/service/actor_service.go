@@ -67,11 +67,14 @@ func (s *ActorService) ListActors(ctx context.Context, params ActorListParams) (
 
 	var window domain.TimeWindow
 	if cursor != nil {
-		w, ok := cursor.WindowValue()
-		if !ok {
+		w, err := s.opts.cursorWindow(cursor, true)
+		if err != nil {
+			return empty, err
+		}
+		if w == nil {
 			return empty, domain.ErrInvalidCursor
 		}
-		window = w
+		window = *w
 	} else if window, err = s.opts.boundedWindow(params.TimeParams, s.opts.now()); err != nil {
 		return empty, err
 	}
@@ -103,6 +106,9 @@ func (s *ActorService) ListActors(ctx context.Context, params ActorListParams) (
 
 // GetActor returns the actor's all-time summary, latest activity and most
 // recent session. It issues at most three bounded, actor-scoped queries.
+//
+// The most recent session is reported with its derived status; it is not
+// necessarily active (the contract has no session-end signal).
 func (s *ActorService) GetActor(ctx context.Context, actorID string) (*domain.ActorDetail, error) {
 	tenant, err := domain.TenantFrom(ctx)
 	if err != nil {
@@ -157,7 +163,7 @@ func (s *ActorService) GetActor(ctx context.Context, actorID string) (*domain.Ac
 		default:
 			summary := session.Summary
 			summary.Derive(s.opts.now(), s.opts.SessionInactivity)
-			detail.CurrentSession = &summary
+			detail.MostRecentSession = &summary
 		}
 	}
 	return detail, nil

@@ -18,25 +18,24 @@ spec:
           port: 8080
       timeouts:
         request: 15s
+    # observa-query-service (services/observa-query-service). Being part of
+    # this HTTPRoute, these rules share its JWT SecurityPolicy and edge
+    # BackendTrafficPolicy. PathPrefix matches whole path segments.
     - matches:
         - path:
             type: PathPrefix
-            value: /v1/applications/
+            value: /api/v1/actors
           method: GET
         - path:
             type: PathPrefix
-            value: /v1/sessions/
+            value: /api/v1/sessions
           method: GET
         - path:
-            type: PathPrefix
-            value: /v1/users/
-          method: GET
-        - path:
-            type: PathPrefix
-            value: /v1/events/
+            type: Exact
+            value: /api/v1/dashboard/overview
           method: GET
       backendRefs:
-        - name: observa-query-api
+        - name: observa-query-service
           port: 8082
       timeouts:
         request: 15s

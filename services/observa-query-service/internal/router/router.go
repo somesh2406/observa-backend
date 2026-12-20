@@ -17,6 +17,9 @@ type Config struct {
 	RequestTimeout time.Duration
 	TenantHeader   string
 	TrustedProxies []netip.Prefix
+	// DevelopmentTenant, when set, scopes every API request to this tenant
+	// and ignores the tenant header (unauthenticated development mode).
+	DevelopmentTenant string
 }
 
 // New returns the service's root handler.
@@ -32,7 +35,7 @@ func New(cfg Config, api *handler.Handler, ready health.Checker) http.Handler {
 
 	mux := http.NewServeMux()
 	health.Register(mux, ready)
-	api.Register(mux, TenantScope(cfg.TenantHeader, cfg.TrustedProxies, logger))
+	api.Register(mux, TenantScope(cfg.TenantHeader, cfg.TrustedProxies, cfg.DevelopmentTenant, logger))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		handler.WriteError(w, r, http.StatusNotFound, "route_not_found", "No route matches the request")
 	})

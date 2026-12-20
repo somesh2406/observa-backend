@@ -35,8 +35,10 @@ enforced by the ingestion service.
 ### Local TLS certificate
 
 `local/tls.crt` and `local/tls.key` are a self-signed certificate for
-`localhost`, `127.0.0.1` and `10.0.2.2` (Android emulator host). To regenerate
-it from `local/localhost-cert.cnf`:
+`localhost`, `127.0.0.1` and `10.0.2.2` (Android emulator host). The private
+key is not committed (`.gitignore`), so generate both files after cloning,
+before starting the stack. To generate or regenerate them from
+`local/localhost-cert.cnf`:
 
 ```sh
 openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
@@ -57,7 +59,7 @@ These files describe the intended production edge. They contain
 |---|---|---|
 | `gatewayclass.yaml` | `GatewayClass observa-envoy` | Envoy Gateway controller |
 | `gateway.yaml.tmpl` | `Gateway observa-edge` | HTTPS listener for `${OBSERVA_GATEWAY_HOST}` |
-| `http-route.yaml.tmpl` | `HTTPRoute observa-ingestion` | `POST /v1/events` → `observa-ingestion:8080`; GET read paths → `observa-query-api:8082` (**not implemented**) |
+| `http-route.yaml.tmpl` | `HTTPRoute observa-ingestion` | `POST /v1/events` → `observa-ingestion:8080`; `GET /api/v1/actors`, `GET /api/v1/sessions`, `GET /api/v1/dashboard/overview` → `observa-query-service:8082` |
 | `health-route.yaml.tmpl` | `HTTPRoute observa-health` | Unauthenticated health paths |
 | `security-policy.yaml.tmpl` | `SecurityPolicy` | JWT validation against `${OBSERVA_JWKS_URL}`; copies claims `tenant_id` → `X-Observa-Tenant` and `source_id` → `X-Observa-Source` |
 | `backend-traffic-policy.yaml.tmpl` | `BackendTrafficPolicy` | Shared global rate limit |

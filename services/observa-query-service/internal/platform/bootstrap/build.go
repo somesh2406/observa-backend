@@ -35,7 +35,11 @@ func Build(configPath string) (*Application, error) {
 		"clickhouse_table", cfg.ClickHouse.Database+"."+cfg.ClickHouse.Table,
 		"tenant_header", cfg.Security.TenantHeader,
 		"trusted_proxy_cidrs", cfg.Security.TrustedProxyCIDRs,
+		"development_tenant_configured", cfg.DevelopmentTenant() != "",
 	)
+	if cfg.DevelopmentTenant() != "" {
+		log.Warn("unauthenticated development mode: the tenant header is ignored and every request uses development.tenant_id")
+	}
 
 	password, ok := os.LookupEnv(cfg.ClickHouse.PasswordEnv)
 	if !ok || strings.TrimSpace(password) == "" {
@@ -87,18 +91,21 @@ func assemble(cfg config.Config, client *clickhouse.Client, log *slog.Logger, tr
 	activities := clickhouse.NewActivityRepository(client)
 	sessions := clickhouse.NewSessionRepository(client)
 	actors := clickhouse.NewActorRepository(client)
+	dashboard := clickhouse.NewDashboardRepository(client)
 
 	api := handler.New(
 		service.NewActorService(actors, sessions, activities, opts),
 		service.NewSessionService(sessions, activities, opts),
+		service.NewDashboardService(dashboard, opts),
 		log,
 	)
 
 	root := router.New(router.Config{
-		Logger:         log,
-		RequestTimeout: cfg.HTTP.RequestTimeout.D(),
-		TenantHeader:   cfg.Security.TenantHeader,
-		TrustedProxies: trusted,
+		Logger:            log,
+		RequestTimeout:    cfg.HTTP.RequestTimeout.D(),
+		TenantHeader:      cfg.Security.TenantHeader,
+		TrustedProxies:    trusted,
+		DevelopmentTenant: cfg.DevelopmentTenant(),
 	}, api, client)
 
 	server := &http.Server{

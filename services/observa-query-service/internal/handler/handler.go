@@ -7,18 +7,19 @@ import (
 	"github.com/observa-platform/observa/services/observa-query-service/internal/service"
 )
 
-// Handler serves the actor and session APIs.
+// Handler serves the actor, session and dashboard APIs.
 type Handler struct {
-	actors   *service.ActorService
-	sessions *service.SessionService
-	logger   *slog.Logger
+	actors    *service.ActorService
+	sessions  *service.SessionService
+	dashboard *service.DashboardService
+	logger    *slog.Logger
 }
 
-func New(actors *service.ActorService, sessions *service.SessionService, logger *slog.Logger) *Handler {
+func New(actors *service.ActorService, sessions *service.SessionService, dashboard *service.DashboardService, logger *slog.Logger) *Handler {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Handler{actors: actors, sessions: sessions, logger: logger}
+	return &Handler{actors: actors, sessions: sessions, dashboard: dashboard, logger: logger}
 }
 
 // Register adds the API routes to mux. scope wraps every API handler and
@@ -32,6 +33,7 @@ func (h *Handler) Register(mux *http.ServeMux, scope func(http.Handler) http.Han
 		"GET /api/v1/sessions":                         h.listSessions,
 		"GET /api/v1/sessions/{session_id}":            h.getSession,
 		"GET /api/v1/sessions/{session_id}/activities": h.listSessionActivities,
+		"GET /api/v1/dashboard/overview":               h.getDashboardOverview,
 	}
 	for pattern, fn := range routes {
 		mux.Handle(pattern, scope(fn))

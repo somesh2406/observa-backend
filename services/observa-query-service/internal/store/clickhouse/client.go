@@ -344,7 +344,7 @@ func (c *Client) newRequest(ctx context.Context, st statement) (*http.Request, e
 	}
 	params.Set("log_comment", "observa-query-service:"+st.op)
 	for name, value := range st.params {
-		params.Set("param_"+name, value)
+		params.Set("param_"+name, escapeParameter(value))
 	}
 
 	target := *c.endpoint
@@ -363,6 +363,24 @@ func (c *Client) newRequest(ctx context.Context, st statement) (*http.Request, e
 	}
 	return request, nil
 }
+
+// parameterEscaper encodes a value in ClickHouse's "escaped" text format.
+// The server parses every param_<name> value in that format, so a raw
+// backslash sequence would be bound as a different value: the stored
+// user_id `CORP\tsmith` would be looked up as "CORP<TAB>smith" and never
+// match. The event contract permits any characters in context
+// identifiers, so every value is escaped before it is sent.
+var parameterEscaper = strings.NewReplacer(
+	`\`, `\\`,
+	"\t", `\t`,
+	"\n", `\n`,
+	"\r", `\r`,
+	"\x00", `\0`,
+	"\b", `\b`,
+	"\f", `\f`,
+)
+
+func escapeParameter(value string) string { return parameterEscaper.Replace(value) }
 
 // acquire takes a query slot, waiting at most queueTimeout.
 func (c *Client) acquire(ctx context.Context) (func(), error) {

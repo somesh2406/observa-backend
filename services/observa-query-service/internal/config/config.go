@@ -21,6 +21,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/observa-platform/observa/services/observa-query-service/internal/domain"
 )
 
 const environmentDevelopment = "development"
@@ -28,14 +30,15 @@ const environmentDevelopment = "development"
 var identifierPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 type Config struct {
-	Service     string           `json:"service"`
-	Environment string           `json:"environment"`
-	HTTP        HTTPConfig       `json:"http"`
-	ClickHouse  ClickHouseConfig `json:"clickhouse"`
-	Pagination  PaginationConfig `json:"pagination"`
-	Session     SessionConfig    `json:"session"`
-	Security    SecurityConfig   `json:"security"`
-	Logger      LoggerConfig     `json:"logger"`
+	Service     string            `json:"service"`
+	Environment string            `json:"environment"`
+	HTTP        HTTPConfig        `json:"http"`
+	ClickHouse  ClickHouseConfig  `json:"clickhouse"`
+	Pagination  PaginationConfig  `json:"pagination"`
+	Session     SessionConfig     `json:"session"`
+	Security    SecurityConfig    `json:"security"`
+	Development DevelopmentConfig `json:"development"`
+	Logger      LoggerConfig      `json:"logger"`
 }
 
 type HTTPConfig struct {
@@ -107,6 +110,16 @@ type SecurityConfig struct {
 	// TrustedProxyCIDRs lists the peer networks allowed to assert tenant
 	// identity. Requests from any other peer are rejected.
 	TrustedProxyCIDRs []string `json:"trusted_proxy_cidrs"`
+}
+
+// DevelopmentConfig mirrors the ingestion service's local mode. With JWT
+// validation disabled at the gateway there is no verified tenant identity,
+// so local development may use one fixed tenant from this file. It is
+// permitted only when environment=development; the tenant header is then
+// ignored and every request is scoped to TenantID.
+type DevelopmentConfig struct {
+	AllowUnauthenticated bool   `json:"allow_unauthenticated"`
+	TenantID             string `json:"tenant_id"`
 }
 
 type LoggerConfig struct {
@@ -239,6 +252,16 @@ func applyEnv(c *Config, lookup func(string) (string, bool)) error {
 		}
 		return nil
 	}
+	boolean := func(key string, target *bool) error {
+		if v, ok := lookup(key); ok {
+			b, err := strconv.ParseBool(strings.TrimSpace(v))
+			if err != nil {
+				return fmt.Errorf("%s must be a boolean: %w", key, err)
+			}
+			*target = b
+		}
+		return nil
+	}
 	integer := func(key string, target *int) error {
 		if v, ok := lookup(key); ok {
 			n, err := strconv.Atoi(strings.TrimSpace(v))
@@ -259,6 +282,7 @@ func applyEnv(c *Config, lookup func(string) (string, bool)) error {
 	str("OBSERVA_QUERY_CLICKHOUSE_PASSWORD_ENV", &c.ClickHouse.PasswordEnv)
 	str("OBSERVA_QUERY_CLICKHOUSE_TLS_CA_FILE", &c.ClickHouse.TLS.CAFile)
 	str("OBSERVA_QUERY_CLICKHOUSE_TLS_SERVER_NAME", &c.ClickHouse.TLS.ServerName)
+	str("OBSERVA_QUERY_DEVELOPMENT_TENANT_ID", &c.Development.TenantID)
 	str("OBSERVA_QUERY_LOGGER_LEVEL", &c.Logger.Level)
 	str("OBSERVA_QUERY_LOGGER_FORMAT", &c.Logger.Format)
 
@@ -266,6 +290,9 @@ func applyEnv(c *Config, lookup func(string) (string, bool)) error {
 		c.Security.TrustedProxyCIDRs = splitList(v)
 	}
 
+	if err := boolean("OBSERVA_QUERY_DEVELOPMENT_ALLOW_UNAUTHENTICATED", &c.Development.AllowUnauthenticated); err != nil {
+		return err
+	}
 	if err := dur("OBSERVA_QUERY_CLICKHOUSE_QUERY_TIMEOUT", &c.ClickHouse.QueryTimeout); err != nil {
 		return err
 	}
@@ -289,6 +316,15 @@ func splitList(value string) []string {
 		}
 	}
 	return out
+}
+
+// DevelopmentTenant returns the fixed tenant of unauthenticated development
+// mode, or "" when requests must carry a trusted tenant header.
+func (c Config) DevelopmentTenant() string {
+	if c.Development.AllowUnauthenticated && c.IsDevelopment() {
+		return strings.TrimSpace(c.Development.TenantID)
+	}
+	return ""
 }
 
 // IsDevelopment reports whether development-only relaxations may apply.
@@ -451,6 +487,14 @@ func (c Config) validateSecurity() []error {
 	prefixes, err := c.TrustedPrefixes()
 	if err != nil {
 		add("%v", err)
+	}
+	if c.Development.AllowUnauthenticated {
+		if !c.IsDevelopment() {
+			add("development.allow_unauthenticated may be enabled only when environment=development")
+		}
+		if !domain.ValidIdentifier(c.Development.TenantID) {
+			add("development.tenant_id must be a valid tenant identifier when development.allow_unauthenticated is enabled")
+		}
 	}
 	if !c.IsDevelopment() {
 		for _, p := range prefixes {

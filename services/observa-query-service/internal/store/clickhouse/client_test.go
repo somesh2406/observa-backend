@@ -193,6 +193,8 @@ func TestQuerySettingsAndParameterBinding(t *testing.T) {
 		"ORDER BY event_time ASC, dedup_key ASC, version DESC",
 		"LIMIT 1 BY dedup_key",
 		"LIMIT {row_limit:UInt32}",
+		// Actor-scoped pages choose their keys before reading event_json.
+		"AND dedup_key IN (\n  SELECT dedup_key\n  FROM observa.normalized_events",
 	} {
 		if !strings.Contains(got.sql, fragment) {
 			t.Errorf("sql missing %q:\n%s", fragment, got.sql)
@@ -221,6 +223,9 @@ func TestActivityKeysetDirection(t *testing.T) {
 		got := fake.last()
 		if !strings.Contains(got.sql, want) {
 			t.Errorf("%s: sql missing %q", order, want)
+		}
+		if strings.Contains(got.sql, "dedup_key IN (") {
+			t.Errorf("%s: session-scoped pages are read directly:\n%s", order, got.sql)
 		}
 		if got.params.Get("param_after_time") != "1970-01-01 00:01:40.000000005" || got.params.Get("param_after_key") != "k" {
 			t.Errorf("%s: keyset params = %v", order, got.params)
@@ -282,7 +287,7 @@ func TestSessionAndActorQueries(t *testing.T) {
 	window := &domain.TimeWindow{From: time.Unix(0, 0).UTC(), To: time.Unix(3600, 0).UTC()}
 	after := domain.Position{Time: time.Unix(10, 0).UTC(), Key: "s9"}
 
-	fake.respond = respondRows(`{"session_id":"s1","latest_actor_id":"","actor_count":0,"source_applications":[],"application_ids":null,"started_at":"2026-12-17T10:00:00Z","last_activity_at":"2026-12-17T10:05:00Z","activity_count":3,"failure_count":1}`)
+	fake.respond = respondRows(`{"session_id":"s1","latest_actor_id":"","actor_count":0,"actor_ids":null,"source_applications":[],"application_ids":null,"started_at":"2026-12-17T10:00:00Z","last_activity_at":"2026-12-17T10:05:00Z","latest_event_at":"2026-12-17T11:00:00Z","activity_count":3,"failure_count":1}`)
 	got, err := sessions.ListSessions(context.Background(), domain.SessionListQuery{
 		Tenant: "t", Window: window, ActorID: "u1", SourceApplication: "urn:a", Status: domain.SessionActive,
 		ActiveSince: time.Unix(5, 0), Sort: domain.SessionSortStartedAt, Order: domain.Descending, After: &after, Limit: 3,
@@ -290,7 +295,8 @@ func TestSessionAndActorQueries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 1 || got[0].ActorID != nil || got[0].ApplicationIDs == nil || got[0].FailureCount != 1 {
+	if len(got) != 1 || got[0].ActorID != nil || got[0].ApplicationIDs == nil || got[0].ActorIDs == nil || got[0].FailureCount != 1 ||
+		!got[0].LatestEventAt.Equal(time.Date(2026, 12, 17, 11, 0, 0, 0, time.UTC)) {
 		t.Errorf("session row mapped incorrectly: %+v", got)
 	}
 	sql := fake.last().sql
@@ -299,13 +305,39 @@ func TestSessionAndActorQueries(t *testing.T) {
 		"session_id IN (SELECT session_id FROM observa.normalized_events WHERE tenant_id = {tenant_id:String} AND user_id = {actor_id:String}",
 		"GROUP BY session_id",
 		"countIf(event_source = {source_application:String}) > 0",
-		"last_activity_at > {active_since:DateTime64(9, 'UTC')}",
-		"(started_at, session_id) < ({after_time:DateTime64(9, 'UTC')}, {after_key:String})",
+		// With a window, status is evaluated over all of a session's events.
+		"session_id IN (SELECT session_id FROM observa.normalized_events WHERE tenant_id = {tenant_id:String} AND session_id != '' AND event_time > {active_since:DateTime64(9, 'UTC')})",
+		"max(event_time) AS latest_event_at",
+		"minIf(event_time, (event_time >= {window_from:DateTime64(9, 'UTC')} AND event_time < {window_to:DateTime64(9, 'UTC')})) AS started_at",
+		"groupArraySortedDistinctIf(10)(user_id, user_id != '' AND (event_time >= {window_from:",
+		// Ties on event_time are broken like the activity timeline.
+		"argMaxIf(user_id, (event_time, dedup_key), user_id != '' AND (event_time >= {window_from:",
+		// Two phases: rank cheaply, then aggregate the page's sessions.
+		"(min(event_time), session_id) < ({after_time:DateTime64(9, 'UTC')}, {after_key:String})",
+		"ORDER BY min(event_time) DESC, session_id DESC",
 		"ORDER BY started_at DESC, session_id DESC",
 	} {
 		if !strings.Contains(sql, fragment) {
 			t.Errorf("session sql missing %q:\n%s", fragment, sql)
 		}
+	}
+
+	// Without a window the ranking phase sees every event of each session.
+	fake.respond = respondRows()
+	if _, err := sessions.ListSessions(context.Background(), domain.SessionListQuery{
+		Tenant: "t", ActorID: "u1", Status: domain.SessionInactive, ActiveSince: time.Unix(5, 0),
+		Sort: domain.SessionSortLastActivityAt, Order: domain.Ascending, Limit: 3,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sql = fake.last().sql
+	for _, fragment := range []string{"max(event_time) <= {active_since:DateTime64(9, 'UTC')}", "ORDER BY last_activity_at ASC, session_id ASC", "uniqExact(dedup_key) AS activity_count"} {
+		if !strings.Contains(sql, fragment) {
+			t.Errorf("unwindowed session sql missing %q:\n%s", fragment, sql)
+		}
+	}
+	if strings.Contains(sql, "window_from") || strings.Contains(sql, "NOT IN") {
+		t.Errorf("unwindowed listing must not reference a window or the active set:\n%s", sql)
 	}
 
 	fake.respond = respondRows(`{"latest_actor_id":"","actor_count":0,"source_applications":[],"application_ids":[],"started_at":"1970-01-01T00:00:00Z","last_activity_at":"1970-01-01T00:00:00Z","source_ids":[],"activity_count":0}`)
@@ -316,6 +348,17 @@ func TestSessionAndActorQueries(t *testing.T) {
 	fake.respond = respondRows(`{"activity_count":0,"first_activity_at":"1970-01-01T00:00:00Z","last_activity_at":"1970-01-01T00:00:00Z","latest_session_id":"","source_applications":[]}`)
 	if _, err := actors.GetActor(context.Background(), "t", "missing"); !errors.Is(err, domain.ErrNotFound) {
 		t.Errorf("empty actor aggregate: err = %v, want ErrNotFound", err)
+	}
+	for _, fragment := range []string{
+		"argMaxIf(session_id, (event_time, dedup_key), session_id != '') AS latest_session_id",
+		"groupArraySortedDistinct(10)(event_source) AS source_applications",
+	} {
+		if !strings.Contains(fake.last().sql, fragment) {
+			t.Errorf("actor detail sql missing %q:\n%s", fragment, fake.last().sql)
+		}
+	}
+	if strings.Contains(fake.last().sql, "groupUniqArray") {
+		t.Error("bounded lists must be deterministic (groupUniqArray keeps an arbitrary subset)")
 	}
 
 	fake.respond = respondRows()
@@ -329,8 +372,10 @@ func TestSessionAndActorQueries(t *testing.T) {
 	for _, fragment := range []string{
 		"user_id != ''",
 		"startsWith(user_id, {actor_prefix:String})",
-		"session_count = 0",
-		"(last_activity_at, user_id) > ({after_time:DateTime64(9, 'UTC')}, {after_key:String})",
+		"countIf(session_id != '') = 0",
+		"(max(event_time), user_id) > ({after_time:DateTime64(9, 'UTC')}, {after_key:String})",
+		"ORDER BY max(event_time) ASC, user_id ASC",
+		"AND user_id IN (",
 		"ORDER BY last_activity_at ASC, user_id ASC",
 	} {
 		if !strings.Contains(sql, fragment) {
@@ -491,5 +536,27 @@ func TestCloseIsIdempotent(t *testing.T) {
 	var nilClient *Client
 	if err := nilClient.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// ClickHouse parses param_<name> values in its escaped text format. The
+// client must escape them so that identifiers containing backslashes or
+// control characters (all legal under the event contract) are bound
+// exactly. TestIntegrationIdentifiersAreBoundExactly verifies this against
+// a real server.
+func TestParameterValuesAreEscaped(t *testing.T) {
+	fake := &fakeClickHouse{respond: respondRows()}
+	repo := NewActivityRepository(newTestClient(t, fake))
+	actor := "CORP\\tsmith\tx\ny\rz\x00\\N"
+	if _, err := repo.ListActivities(context.Background(), domain.ActivityQuery{
+		Tenant: "t", Filter: domain.ActivityFilter{ActorID: actor}, Limit: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := fake.last().params.Get("param_actor_id"), `CORP\\tsmith\tx\ny\rz\0\\N`; got != want {
+		t.Errorf("param_actor_id = %q, want %q", got, want)
+	}
+	if got := fake.last().params.Get("param_tenant_id"); got != "t" {
+		t.Errorf("plain values must be unchanged: %q", got)
 	}
 }

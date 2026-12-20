@@ -66,8 +66,11 @@ func RespondError(w http.ResponseWriter, r *http.Request, logger *slog.Logger, e
 		w.Header().Set("Retry-After", "1")
 		WriteError(w, r, http.StatusTooManyRequests, "too_many_requests", "The service is at query capacity; retry shortly")
 	case errors.Is(err, domain.ErrTimeout):
+		// 504, not 408: the client sent its request in time; the data store
+		// did not answer in time. 408 also invites automatic client retries
+		// of an expensive query.
 		logFailure(r, logger, err)
-		WriteError(w, r, http.StatusRequestTimeout, "query_timeout", "The query did not complete in time; narrow the time range or filters")
+		WriteError(w, r, http.StatusGatewayTimeout, "query_timeout", "The query did not complete in time; narrow the time range or filters")
 	case errors.Is(err, domain.ErrQueryTooBroad):
 		logFailure(r, logger, err)
 		WriteError(w, r, http.StatusBadRequest, "query_too_broad", "The query exceeded resource limits; narrow the time range or filters")

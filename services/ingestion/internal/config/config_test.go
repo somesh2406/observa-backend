@@ -42,6 +42,7 @@ func isolateConfigEnvironment(t *testing.T) {
 		"OBSERVA_HTTP_MAX_BODY_BYTES",
 
 		"OBSERVA_DEVELOPMENT_ALLOW_UNAUTHENTICATED",
+		"OBSERVA_DEVELOPMENT_ALLOW_NON_LOOPBACK_BIND",
 		"OBSERVA_DEVELOPMENT_TENANT_ID",
 		"OBSERVA_DEVELOPMENT_SOURCE_ID",
 
@@ -713,6 +714,43 @@ func TestValidateRejectsUnauthenticatedModeOnNonLoopbackAddress(t *testing.T) {
 
 			assertValidationError(t, cfg, "127.0.0.1 or ::1")
 		})
+	}
+}
+
+func TestValidateAcceptsUnauthenticatedContainerBindWhenOptedIn(t *testing.T) {
+	cfg := validDevelopmentConfig()
+	cfg.HTTP.Address = "0.0.0.0:8080"
+	cfg.Development.AllowNonLoopbackBind = true
+
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("unexpected validation error: %v", err)
+	}
+}
+
+func TestValidateRejectsNonLoopbackOptInOutsideDevelopment(t *testing.T) {
+	cfg := validDevelopmentConfig()
+	cfg.Environment = "production"
+	cfg.HTTP.Address = "0.0.0.0:8080"
+	cfg.Development.AllowNonLoopbackBind = true
+
+	// The opt-in never relaxes the rule that unauthenticated mode is
+	// development-only.
+	assertValidationError(t, cfg, "only when environment=development")
+}
+
+func TestEnvironmentEnablesNonLoopbackBind(t *testing.T) {
+	isolateConfigEnvironment(t)
+
+	t.Setenv("OBSERVA_HTTP_ADDRESS", "0.0.0.0:8080")
+	t.Setenv("OBSERVA_DEVELOPMENT_ALLOW_NON_LOOPBACK_BIND", "true")
+
+	cfg, err := Load(writeConfig(t, validConfigJSON))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if !cfg.Development.AllowNonLoopbackBind || cfg.HTTP.Address != "0.0.0.0:8080" {
+		t.Fatalf("environment overrides were not applied: %+v", cfg.Development)
 	}
 }
 

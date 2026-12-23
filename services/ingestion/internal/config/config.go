@@ -36,7 +36,13 @@ type HTTPConfig struct {
 }
 
 type DevelopmentConfig struct {
-	AllowUnauthenticated bool   `mapstructure:"allow_unauthenticated"`
+	AllowUnauthenticated bool `mapstructure:"allow_unauthenticated"`
+	// AllowNonLoopbackBind lets unauthenticated development mode listen on a
+	// non-loopback address. It exists for container deployments, where the
+	// service must bind 0.0.0.0 to be reachable by the gateway and isolation
+	// comes from the container network (no published port) instead of
+	// loopback.
+	AllowNonLoopbackBind bool   `mapstructure:"allow_non_loopback_bind"`
 	TenantID             string `mapstructure:"tenant_id"`
 	SourceID             string `mapstructure:"source_id"`
 }
@@ -157,6 +163,7 @@ func bindEnvironment(v *viper.Viper) error {
 		"http.max_body_bytes",
 
 		"development.allow_unauthenticated",
+		"development.allow_non_loopback_bind",
 		"development.tenant_id",
 		"development.source_id",
 
@@ -298,9 +305,14 @@ func (c Config) Validate() error {
 		}
 
 		host, _, err := net.SplitHostPort(c.HTTP.Address)
-		if err != nil || !isExplicitLoopbackIP(host) {
+		if err != nil {
+			return fmt.Errorf("http.address is invalid: %w", err)
+		}
+
+		if !c.Development.AllowNonLoopbackBind && !isExplicitLoopbackIP(host) {
 			return errors.New(
-				"unauthenticated development mode must bind explicitly to 127.0.0.1 or ::1",
+				"unauthenticated development mode must bind explicitly to 127.0.0.1 or ::1; " +
+					"set development.allow_non_loopback_bind=true only for container deployments whose port is not published",
 			)
 		}
 	}

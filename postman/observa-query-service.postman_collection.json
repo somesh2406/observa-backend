@@ -1,0 +1,287 @@
+# Plain-Envoy fallback, rendered by envsubst for local Compose. Keep issuer,
+# audience, claim mapping, TLS and edge rate-limit threshold aligned with the
+# Gateway API SecurityPolicy/BackendTrafficPolicy in this directory.
+static_resources:
+  listeners:
+    - name: observa_https
+      address:
+        socket_address: { address: 0.0.0.0, port_value: 8443 }
+      filter_chains:
+        - transport_socket:
+            name: envoy.transport_sockets.tls
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext
+              common_tls_context:
+                tls_certificates:
+                  - certificate_chain:
+                      filename: /etc/envoy/certs/tls.crt
+                    private_key:
+                      filename: /etc/envoy/certs/tls.key
+          filters:
+            - name: envoy.filters.network.http_connection_manager
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                stat_prefix: observa_edge
+                access_log:
+                  - name: envoy.access_loggers.stdout
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.access_loggers.stream.v3.StdoutAccessLog
+                      log_format:
+                        json_format:
+                          start_time: "%START_TIME%"
+                          method: "%REQ(:METHOD)%"
+                          path: "%REQ(:PATH)%"
+                          response_code: "%RESPONSE_CODE%"
+                          response_flags: "%RESPONSE_FLAGS%"
+                          response_code_details: "%RESPONSE_CODE_DETAILS%"
+                          upstream_cluster: "%UPSTREAM_CLUSTER%"
+                          upstream_host: "%UPSTREAM_HOST%"
+                          duration_ms: "%DURATION%"
+                          request_id: "%REQ(X-REQUEST-ID)%"
+                codec_type: AUTO
+                use_remote_address: true
+                normalize_path: true
+                merge_slashes: true
+                route_config:
+                  name: observa_routes
+                  virtual_hosts:
+                    - name: observa_api
+                      domains: ["*"]
+                      typed_per_filter_config:
+                        envoy.filters.http.cors:
+                          "@type": type.googleapis.com/envoy.extensions.filters.http.cors.v3.CorsPolicy
+                          allow_origin_string_match:
+                            - exact: "${OBSERVA_CORS_ALLOWED_ORIGIN}"
+                          allow_methods: "GET, POST, PUT, PATCH, DELETE, OPTIONS"
+                          allow_headers: "authorization,content-type,x-request-id"
+                          expose_headers: "x-request-id"
+                          max_age: "86400"
+                          allow_credentials: false
+                          forward_not_matching_preflights: false
+                      routes:
+                        # --- Query service (observa-query-service): read-only GET API ---
+                        # CORS preflight for the query API; enable together with
+                        # the envoy.filters.http.cors filter below.
+                        # - match:
+                        #     prefix: "/api/v1/"
+                        #     headers:
+                        #       - name: ":method"
+                        #         exact_match: OPTIONS
+                        #       - name: origin
+                        #         present_match: true
+                        #       - name: access-control-request-method
+                        #         present_match: true
+                        #   route:
+                        #     cluster: query_service
+                        #     timeout: 3s
+                        # The query service is scoped by tenant only (no source identity).
+                        # x-observa-tenant is removed from the client request before
+                        # authentication (header_mutation filter, per route): the
+                        # tenant must come from the validated JWT (jwt_authn
+                        # claim_to_headers) or, in local development, from the
+                        # service's development.tenant_id - never from the caller.
+                        - match:
+                            path_separated_prefix: "/api/v1/actors"
+                            headers: [{ name: ":method", string_match: { exact: GET } }]
+                          route:
+                            cluster: query_service
+                            timeout: 15s
+                            rate_limits:
+                              - actions:
+                                  - generic_key:
+                                      descriptor_value: query
+                          typed_per_filter_config:
+                            envoy.filters.http.header_mutation:
+                              "@type": type.googleapis.com/envoy.extensions.filters.http.header_mutation.v3.HeaderMutationPerRoute
+                              mutations:
+                                request_mutations:
+                                  - remove: x-observa-tenant
+                        - match:
+                            path_separated_prefix: "/api/v1/sessions"
+                            headers: [{ name: ":method", string_match: { exact: GET } }]
+                          route:
+                            cluster: query_service
+                            timeout: 15s
+                            rate_limits:
+                              - actions:
+                                  - generic_key:
+                                      descriptor_value: query
+                          typed_per_filter_config:
+                            envoy.filters.http.header_mutation:
+                              "@type": type.googleapis.com/envoy.extensions.filters.http.header_mutation.v3.HeaderMutationPerRoute
+                              mutations:
+                                request_mutations:
+                                  - remove: x-observa-tenant
+                        - match:
+                            path: "/api/v1/dashboard/overview"
+                            headers: [{ name: ":method", string_match: { exact: GET } }]
+                          route:
+                            cluster: query_service
+                            timeout: 15s
+                            rate_limits:
+                              - actions:
+                                  - generic_key:
+                                      descriptor_value: query
+                          typed_per_filter_config:
+                            envoy.filters.http.header_mutation:
+                              "@type": type.googleapis.com/envoy.extensions.filters.http.header_mutation.v3.HeaderMutationPerRoute
+                              mutations:
+                                request_mutations:
+                                  - remove: x-observa-tenant
+                        - match:
+                            {
+                              path: "/v1/events",
+                              headers: [{ name: ":method", exact_match: POST }],
+                            }
+                          route:
+                            cluster: ingestion
+                            timeout: 15s
+                            rate_limits:
+                              - actions:
+                                  - generic_key:
+                                      descriptor_value: ingestion
+                        # Query service probes: /health/query/live, /health/query/ready.
+                        - match: { prefix: "/health/query/" }
+                          route:
+                            cluster: query_service
+                            timeout: 3s
+                            prefix_rewrite: "/health/"
+                        - match: { prefix: "/health/" }
+                          route: { cluster: ingestion, timeout: 3s }
+                        - match: { prefix: "/" }
+                          direct_response: { status: 404 }
+                http_filters:
+                  # - name: envoy.filters.http.cors
+                  #   typed_config:
+                  #     "@type": type.googleapis.com/envoy.extensions.filters.http.cors.v3.Cors
+                  # Strips the caller-supplied tenant header on routes that opt in via
+                  # typed_per_filter_config (the query routes). It must stay before
+                  # jwt_authn so that only claim_to_headers can set them.
+                  - name: envoy.filters.http.header_mutation
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.header_mutation.v3.HeaderMutation
+                      mutations: {}
+                  # - name: envoy.filters.http.jwt_authn
+                  #   typed_config:
+                  #     "@type": type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.JwtAuthentication
+                  #     bypass_cors_preflight: true
+                  #     providers:
+                  #       observa:
+                  #         issuer: "${OBSERVA_JWT_ISSUER}"
+                  #         audiences: ["${OBSERVA_JWT_AUDIENCE}"]
+                  #         forward: false
+                  #         remote_jwks:
+                  #           http_uri:
+                  #             uri: "${OBSERVA_JWKS_URL}"
+                  #             cluster: jwks_cluster
+                  #             timeout: 3s
+                  #           cache_duration: 300s
+                  #         claim_to_headers:
+                  #           - header_name: x-observa-tenant
+                  #             claim_name: tenant_id
+                  #           - header_name: x-observa-source
+                  #             claim_name: source_id
+                  #     rules:
+                  #       - match: { prefix: "/v1/" }
+                  #         requires: { provider_name: observa }
+                  #       - match: { prefix: "/api/v1/" }
+                  #         requires: { provider_name: observa }
+                  #       - match: { prefix: "/" }
+                  #         requires: { allow_missing: {} }
+                  - name: envoy.filters.http.rate_limit
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.ratelimit.v3.RateLimit
+                      domain: observa-ingestion
+                      failure_mode_deny: true
+                      # Deadline for the rate-limit RPC. The filter does not use
+                      # grpc_service.timeout below; without this it defaults to
+                      # 20ms, and checks on a new HTTP/2 connection to the
+                      # ratelimit service then fail closed with a 500.
+                      timeout: 5s
+                      rate_limit_service:
+                        grpc_service:
+                          envoy_grpc: { cluster_name: rate_limit_cluster }
+                          timeout: 5s
+                        transport_api_version: V3
+                  - name: envoy.filters.http.router
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+  clusters:
+    - name: ingestion
+      type: STRICT_DNS
+      connect_timeout: 2s
+      lb_policy: ROUND_ROBIN
+      health_checks:
+        - timeout: 2s
+          interval: 5s
+          unhealthy_threshold: 3
+          healthy_threshold: 2
+          http_health_check:
+            path: "/health/ready"
+      load_assignment:
+        cluster_name: ingestion
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address: { address: ingestion, port_value: 8080 }
+    - name: query_service
+      type: STRICT_DNS
+      connect_timeout: 2s
+      lb_policy: ROUND_ROBIN
+      health_checks:
+        - timeout: 2s
+          interval: 5s
+          unhealthy_threshold: 3
+          healthy_threshold: 2
+          http_health_check:
+            path: "/health/ready"
+      load_assignment:
+        cluster_name: query_service
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address: { address: query-service, port_value: 8082 }
+    - name: rate_limit_cluster
+      type: STRICT_DNS
+      connect_timeout: 1s
+      http2_protocol_options: {}
+      lb_policy: ROUND_ROBIN
+      load_assignment:
+        cluster_name: rate_limit_cluster
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address: { address: ratelimit, port_value: 8081 }
+    # - name: jwks_cluster
+    #   type: STRICT_DNS
+    #   dns_lookup_family: V4_ONLY
+    #   connect_timeout: 2s
+    #   lb_policy: ROUND_ROBIN
+    #   load_assignment:
+    #     cluster_name: jwks_cluster
+    #     endpoints:
+    #       - lb_endpoints:
+    #           - endpoint:
+    #               address:
+    #                 socket_address:
+    #                   address: "${OBSERVA_JWKS_HOST}"
+    #                   port_value: ${OBSERVA_JWKS_PORT}
+    #   transport_socket:
+    #     name: envoy.transport_sockets.tls
+    #     typed_config:
+    #       "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+    #       sni: "${OBSERVA_JWKS_HOST}" # Server Name Indication
+    #       common_tls_context:
+    #         validation_context:
+    #           trusted_ca: { filename: /etc/ssl/certs/ca-certificates.crt }
+    #           match_typed_subject_alt_names:
+    #             - san_type: DNS
+    #               matcher:
+    #                 exact: "${OBSERVA_JWKS_HOST}"
+admin:
+  access_log_path: /dev/null
+  address:
+    socket_address: { address: 127.0.0.1, port_value: 9901 }

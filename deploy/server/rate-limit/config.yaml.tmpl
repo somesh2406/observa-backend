@@ -1,0 +1,14 @@
+domain: observa-edge
+
+descriptors:
+  - key: generic_key
+    value: ingestion
+    rate_limit:
+      unit: ${OBSERVA_EDGE_RATE_LIMIT_UNIT_LOWER}
+      requests_per_unit: ${OBSERVA_EDGE_RATE_LIMIT_REQUESTS}
+
+  - key: generic_key
+    value: query
+    rate_limit:
+      unit: ${OBSERVA_EDGE_RATE_LIMIT_UNIT_LOWER}
+      requests_per_unit: ${OBSERVA_EDGE_RATE_LIMIT_REQUESTS}

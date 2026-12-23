@@ -1,0 +1,33 @@
+<!--
+  Least-privilege ClickHouse account for observa-query-service.
+
+  - SELECT on observa.normalized_events only: it cannot write, alter, or read
+    any other table.
+  - Profile readonly=2: data cannot be modified, but per-query settings can
+    still be set. The service sends its own limits with every query
+    (readonly=2, max_execution_time, max_memory_usage, ...); a readonly=1
+    profile would reject every query because it forbids changing settings.
+  - The password is read from OBSERVA_CLICKHOUSE_QUERY_PASSWORD in the
+    ClickHouse container's environment; it is never stored in this file.
+-->
+<clickhouse>
+    <profiles>
+        <observa_query_readonly>
+            <readonly>2</readonly>
+        </observa_query_readonly>
+    </profiles>
+
+    <users>
+        <observa_query>
+            <password from_env="OBSERVA_CLICKHOUSE_QUERY_PASSWORD"/>
+            <profile>observa_query_readonly</profile>
+            <quota>default</quota>
+            <networks>
+                <ip>::/0</ip>
+            </networks>
+            <grants>
+                <query>GRANT SELECT ON observa.normalized_events</query>
+            </grants>
+        </observa_query>
+    </users>
+</clickhouse>

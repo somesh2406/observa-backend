@@ -313,238 +313,290 @@ services:
 
   # --- Iceberg REST catalog (Apache Polaris 1.8.0, JDBC persistence on PostgreSQL) ---
   # All credentials below are local-only defaults; override them through the environment.
-  # polaris-postgres:
-  #   container_name: observa-polaris-postgres
-  #   image: postgres:18.6
-  #   restart: unless-stopped
-  #   environment:
-  #     POSTGRES_DB: polaris
-  #     POSTGRES_USER: polaris
-  #     POSTGRES_PASSWORD: ${OBSERVA_POLARIS_DB_PASSWORD:-observa-local-polaris-db-password}
-  #   volumes:
-  #     # PostgreSQL 18+ images keep PGDATA under /var/lib/postgresql/18/docker.
-  #     - observa_polaris_postgres_data:/var/lib/postgresql
-  #   healthcheck:
-  #     test: ["CMD-SHELL", "pg_isready -U polaris -d polaris"]
-  #     interval: 5s
-  #     timeout: 3s
-  #     retries: 12
-  #     start_period: 10s
-  #   networks: [observa-net]
+  polaris-postgres:
+    container_name: observa-polaris-postgres
+    image: postgres:18.6
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: polaris
+      POSTGRES_USER: polaris
+      POSTGRES_PASSWORD: ${OBSERVA_POLARIS_DB_PASSWORD:-observa-local-polaris-db-password}
+    volumes:
+      # PostgreSQL 18+ images keep PGDATA under /var/lib/postgresql/18/docker.
+      - observa_polaris_postgres_data:/var/lib/postgresql
+    healthcheck:
+      # Check over the container's network address, not the Unix socket: on a
+      # fresh volume the image's init step first runs a temporary server that
+      # listens only on the socket, which would report healthy before the
+      # real server accepts the TCP connections dependents use.
+      test: ["CMD-SHELL", "pg_isready -h \"$$(hostname)\" -U polaris -d polaris"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+    networks: [observa-net]
 
-  # # Polaris 1.8.0 does not create its JDBC schema; this repeatable job does (IF NOT EXISTS).
-  # polaris-db-schema-init:
-  #   container_name: polaris-db-schema-init
-  #   image: postgres:18.6
-  #   restart: "no"
-  #   environment:
-  #     PGPASSWORD: ${OBSERVA_POLARIS_DB_PASSWORD:-observa-local-polaris-db-password}
-  #   entrypoint:
-  #     - psql
-  #     - --no-psqlrc
-  #     - -v
-  #     - ON_ERROR_STOP=1
-  #     - -v
-  #     - polaris_user=polaris
-  #     - --host=polaris-postgres
-  #     - --username=polaris
-  #     - --dbname=polaris
-  #     - --file=/schema/create-polaris-schema.sql
-  #   volumes:
-  #     - ./polaris/create-polaris-schema.sql:/schema/create-polaris-schema.sql:ro
-  #   depends_on:
-  #     polaris-postgres:
-  #       condition: service_healthy
-  #   networks: [observa-net]
+  # Polaris 1.8.0 does not create its JDBC schema; this repeatable job does (IF NOT EXISTS).
+  polaris-db-schema-init:
+    container_name: polaris-db-schema-init
+    image: postgres:18.6
+    restart: "no"
+    environment:
+      PGPASSWORD: ${OBSERVA_POLARIS_DB_PASSWORD:-observa-local-polaris-db-password}
+    entrypoint:
+      - psql
+      - --no-psqlrc
+      - -v
+      - ON_ERROR_STOP=1
+      - -v
+      - polaris_user=polaris
+      - --host=polaris-postgres
+      - --username=polaris
+      - --dbname=polaris
+      - --file=/schema/create-polaris-schema.sql
+    volumes:
+      - ./polaris/create-polaris-schema.sql:/schema/create-polaris-schema.sql:ro
+    depends_on:
+      polaris-postgres:
+        condition: service_healthy
+    networks: [observa-net]
 
-  # # Creates the Polaris metastore tables and the realm's root principal.
-  # # Re-running on an already bootstrapped realm is a successful no-op.
-  # polaris-bootstrap:
-  #   container_name: polaris-bootstrap
-  #   image: apache/polaris-admin-tool:1.8.0
-  #   restart: "no"
-  #   environment:
-  #     POLARIS_PERSISTENCE_TYPE: relational-jdbc
-  #     POLARIS_PERSISTENCE_RELATIONAL_JDBC_DATABASE_TYPE: postgresql
-  #     QUARKUS_DATASOURCE_JDBC_URL: jdbc:postgresql://polaris-postgres:5432/polaris
-  #     QUARKUS_DATASOURCE_USERNAME: polaris
-  #     QUARKUS_DATASOURCE_PASSWORD: ${OBSERVA_POLARIS_DB_PASSWORD:-observa-local-polaris-db-password}
-  #   command:
-  #     - bootstrap
-  #     - --realm=POLARIS
-  #     - --credential=POLARIS,${OBSERVA_POLARIS_ROOT_CLIENT_ID:-observa-local-root},${OBSERVA_POLARIS_ROOT_CLIENT_SECRET:-observa-local-root-secret}
-  #   depends_on:
-  #     polaris-db-schema-init:
-  #       condition: service_completed_successfully
-  #   networks: [observa-net]
+  # Creates the Polaris metastore tables and the realm's root principal.
+  # Re-running on an already bootstrapped realm is a successful no-op.
+  polaris-bootstrap:
+    container_name: polaris-bootstrap
+    image: apache/polaris-admin-tool:1.8.0
+    restart: "no"
+    environment:
+      POLARIS_PERSISTENCE_TYPE: relational-jdbc
+      POLARIS_PERSISTENCE_RELATIONAL_JDBC_DATABASE_TYPE: postgresql
+      QUARKUS_DATASOURCE_JDBC_URL: jdbc:postgresql://polaris-postgres:5432/polaris
+      QUARKUS_DATASOURCE_USERNAME: polaris
+      QUARKUS_DATASOURCE_PASSWORD: ${OBSERVA_POLARIS_DB_PASSWORD:-observa-local-polaris-db-password}
+    command:
+      - bootstrap
+      - --realm=POLARIS
+      - --credential=POLARIS,${OBSERVA_POLARIS_ROOT_CLIENT_ID:-observa-local-root},${OBSERVA_POLARIS_ROOT_CLIENT_SECRET:-observa-local-root-secret}
+    depends_on:
+      polaris-db-schema-init:
+        condition: service_completed_successfully
+    networks: [observa-net]
 
-  # polaris:
-  #   container_name: observa-polaris
-  #   image: apache/polaris:1.8.0
-  #   restart: unless-stopped
-  #   environment:
-  #     POLARIS_PERSISTENCE_TYPE: relational-jdbc
-  #     POLARIS_PERSISTENCE_RELATIONAL_JDBC_DATABASE_TYPE: postgresql
-  #     QUARKUS_DATASOURCE_JDBC_URL: jdbc:postgresql://polaris-postgres:5432/polaris
-  #     QUARKUS_DATASOURCE_USERNAME: polaris
-  #     QUARKUS_DATASOURCE_PASSWORD: ${OBSERVA_POLARIS_DB_PASSWORD:-observa-local-polaris-db-password}
-  #     POLARIS_REALM_CONTEXT_REALMS: POLARIS
-  #     QUARKUS_OTEL_SDK_DISABLED: "true"
-  #     # A stable token-signing key keeps issued tokens valid across Polaris restarts
-  #     # (the default RSA key pair is generated anew on every start).
-  #     polaris.authentication.token-broker.type: symmetric-key
-  #     polaris.authentication.token-broker.symmetric-key.secret: ${OBSERVA_POLARIS_TOKEN_SIGNING_SECRET:-observa-local-polaris-token-signing-secret}
-  #     # Polaris uses the RustFS credentials for its own metadata I/O and to vend
-  #     # scoped (STS) credentials to Iceberg clients such as the processing-consumer.
-  #     AWS_REGION: us-east-1
-  #     AWS_ACCESS_KEY_ID: ${OBSERVA_RUSTFS_ACCESS_KEY:-observa-local-access-key}
-  #     AWS_SECRET_ACCESS_KEY: ${OBSERVA_RUSTFS_SECRET_KEY:-observa-local-secret-key}
-  #   depends_on:
-  #     polaris-bootstrap:
-  #       condition: service_completed_successfully
-  #     rustfs:
-  #       condition: service_healthy
-  #   healthcheck:
-  #     test: ["CMD", "curl", "--fail", "--silent", "--max-time", "5", "http://localhost:8182/q/health"]
-  #     interval: 5s
-  #     timeout: 6s
-  #     retries: 24
-  #     start_period: 30s
-  #   networks: [observa-net]
+  polaris:
+    container_name: observa-polaris
+    image: apache/polaris:1.8.0
+    restart: unless-stopped
+    environment:
+      POLARIS_PERSISTENCE_TYPE: relational-jdbc
+      POLARIS_PERSISTENCE_RELATIONAL_JDBC_DATABASE_TYPE: postgresql
+      QUARKUS_DATASOURCE_JDBC_URL: jdbc:postgresql://polaris-postgres:5432/polaris
+      QUARKUS_DATASOURCE_USERNAME: polaris
+      QUARKUS_DATASOURCE_PASSWORD: ${OBSERVA_POLARIS_DB_PASSWORD:-observa-local-polaris-db-password}
+      POLARIS_REALM_CONTEXT_REALMS: POLARIS
+      QUARKUS_OTEL_SDK_DISABLED: "true"
+      # A stable token-signing key keeps issued tokens valid across Polaris restarts
+      # (the default RSA key pair is generated anew on every start).
+      polaris.authentication.token-broker.type: symmetric-key
+      polaris.authentication.token-broker.symmetric-key.secret: ${OBSERVA_POLARIS_TOKEN_SIGNING_SECRET:-observa-local-polaris-token-signing-secret}
+      # Polaris uses the RustFS credentials for its own metadata I/O and to vend
+      # scoped (STS) credentials to Iceberg clients such as the processing-consumer.
+      AWS_REGION: us-east-1
+      AWS_ACCESS_KEY_ID: ${OBSERVA_RUSTFS_ACCESS_KEY:-observa-local-access-key}
+      AWS_SECRET_ACCESS_KEY: ${OBSERVA_RUSTFS_SECRET_KEY:-observa-local-secret-key}
+    depends_on:
+      polaris-bootstrap:
+        condition: service_completed_successfully
+      rustfs:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--max-time", "5", "http://localhost:8182/q/health"]
+      interval: 5s
+      timeout: 6s
+      retries: 24
+      start_period: 30s
+    networks: [observa-net]
 
-  # # One-shot, idempotent catalog/role/principal setup for the processing-consumer.
-  # polaris-setup:
-  #   container_name: polaris-setup
-  #   build:
-  #     context: ./polaris
-  #   restart: "no"
-  #   environment:
-  #     POLARIS_URL: http://polaris:8181
-  #     POLARIS_REALM: POLARIS
-  #     POLARIS_ROOT_CLIENT_ID: ${OBSERVA_POLARIS_ROOT_CLIENT_ID:-observa-local-root}
-  #     POLARIS_ROOT_CLIENT_SECRET: ${OBSERVA_POLARIS_ROOT_CLIENT_SECRET:-observa-local-root-secret}
-  #     # Must match iceberg.warehouse in configs/processing-consumer.local.json.
-  #     # POLARIS_CATALOG: observa_local
-  #     # POLARIS_STORAGE_BASE: s3://observa-warehouse
-  #     # POLARIS_STORAGE_ENDPOINT: http://rustfs:9000
-  #     # POLARIS_STORAGE_ENDPOINT_INTERNAL: http://rustfs:9000
-  #     # POLARIS_STORAGE_REGION: us-east-1
-  #     # POLARIS_CATALOG_ROLE: processing_consumer_writer
-  #     # POLARIS_PRINCIPAL_ROLE: processing_consumer
-  #     # POLARIS_PRINCIPAL: observa-processing-consumer
-  #     # POLARIS_PRINCIPAL_CLIENT_ID: ${OBSERVA_POLARIS_PROCESSING_CLIENT_ID:-observa-processing-consumer-local}
-  #     # POLARIS_PRINCIPAL_CLIENT_SECRET: ${OBSERVA_POLARIS_PROCESSING_CLIENT_SECRET:-observa-local-processing-secret}
-  #   volumes:
-  #     - ./polaris/setup-catalog.sh:/polaris/setup-catalog.sh:ro
-  #   tmpfs:
-  #     - /tmp # tokens and request bodies stay in memory only
-  #   depends_on:
-  #     polaris:
-  #       condition: service_healthy
-  #     rustfs-bucket-init:
-  #       condition: service_completed_successfully
-  #   networks: [observa-net]
+  # One-shot, idempotent catalog/role/principal setup for the processing-consumer.
+  polaris-setup:
+    container_name: polaris-setup
+    build:
+      context: ./polaris
+    restart: "no"
+    environment:
+      POLARIS_URL: http://polaris:8181
+      POLARIS_REALM: POLARIS
+      POLARIS_ROOT_CLIENT_ID: ${OBSERVA_POLARIS_ROOT_CLIENT_ID:-observa-local-root}
+      POLARIS_ROOT_CLIENT_SECRET: ${OBSERVA_POLARIS_ROOT_CLIENT_SECRET:-observa-local-root-secret}
+      # Must match iceberg.warehouse in configs/processing-consumer.local.json.
+      POLARIS_CATALOG: observa_local
+      POLARIS_STORAGE_BASE: s3://observa-warehouse
+      POLARIS_STORAGE_ENDPOINT: http://rustfs:9000
+      POLARIS_STORAGE_ENDPOINT_INTERNAL: http://rustfs:9000
+      POLARIS_STORAGE_REGION: us-east-1
+      POLARIS_CATALOG_ROLE: processing_consumer_writer
+      POLARIS_PRINCIPAL_ROLE: processing_consumer
+      POLARIS_PRINCIPAL: observa-processing-consumer
+      POLARIS_PRINCIPAL_CLIENT_ID: ${OBSERVA_POLARIS_PROCESSING_CLIENT_ID:-observa-processing-consumer-local}
+      POLARIS_PRINCIPAL_CLIENT_SECRET: ${OBSERVA_POLARIS_PROCESSING_CLIENT_SECRET:-observa-local-processing-secret}
+    volumes:
+      - ./polaris/setup-catalog.sh:/polaris/setup-catalog.sh:ro
+    tmpfs:
+      - /tmp # tokens and request bodies stay in memory only
+    depends_on:
+      polaris:
+        condition: service_healthy
+      rustfs-bucket-init:
+        condition: service_completed_successfully
+    networks: [observa-net]
 
-  # # --- ClickHouse analytical store ---
-  # clickhouse:
-  #   container_name: observa-clickhouse
-  #   image: clickhouse/clickhouse-server:26.8.63.7
-  #   restart: unless-stopped
-  #   environment:
-  #     CLICKHOUSE_DB: observa
-  #     CLICKHOUSE_USER: observa
-  #     CLICKHOUSE_PASSWORD: ${OBSERVA_CLICKHOUSE_PASSWORD:-observa-local-clickhouse-password}
-  #     CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "0"
-  #   ulimits:
-  #     nofile:
-  #       soft: 262144
-  #       hard: 262144
-  #   volumes:
-  #     - observa_clickhouse_data:/var/lib/clickhouse
-  #   healthcheck:
-  #     test:
-  #       [
-  #         "CMD-SHELL",
-  #         "clickhouse-client --user \"$$CLICKHOUSE_USER\" --password \"$$CLICKHOUSE_PASSWORD\" --query 'SELECT 1' >/dev/null",
-  #       ]
-  #     interval: 5s
-  #     timeout: 5s
-  #     retries: 24
-  #     start_period: 15s
-  #   networks: [observa-net]
+  # --- ClickHouse analytical store ---
+  clickhouse:
+    container_name: observa-clickhouse
+    image: clickhouse/clickhouse-server:26.8.63.7
+    restart: unless-stopped
+    environment:
+      CLICKHOUSE_DB: observa
+      CLICKHOUSE_USER: observa
+      CLICKHOUSE_PASSWORD: ${OBSERVA_CLICKHOUSE_PASSWORD:-observa-local-clickhouse-password}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "0"
+      # Password of the read-only observa_query user (users.d/observa-query.xml).
+      OBSERVA_CLICKHOUSE_QUERY_PASSWORD: ${OBSERVA_CLICKHOUSE_QUERY_PASSWORD:-observa-local-query-password}
+    ports:
+      - "127.0.0.1:8123:8123"
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    volumes:
+      - observa_clickhouse_data:/var/lib/clickhouse
+      # Least-privilege account for the query service: SELECT only, readonly=2.
+      - ./clickhouse/users.d/observa-query.xml:/etc/clickhouse-server/users.d/observa-query.xml:ro
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          # Connect via the container's network address, not localhost: on every
+          # start the image's entrypoint first runs a temporary server bound to
+          # 127.0.0.1 (to create CLICKHOUSE_DB), which would pass a localhost
+          # check before dependents on the network can connect.
+          "clickhouse-client --host \"$$(hostname)\" --user \"$$CLICKHOUSE_USER\" --password \"$$CLICKHOUSE_PASSWORD\" --query 'SELECT 1' >/dev/null",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+      start_period: 15s
+    networks: [observa-net]
 
-  # # Applies the non-destructive (IF NOT EXISTS) schema on every startup and
-  # # verifies that the table the processing-consumer writes to exists.
-  # clickhouse-schema-init:
-  #   container_name: clickhouse-schema-init
-  #   image: clickhouse/clickhouse-server:26.8.63.7
-  #   restart: "no"
-  #   environment:
-  #     CLICKHOUSE_USER: observa
-  #     CLICKHOUSE_PASSWORD: ${OBSERVA_CLICKHOUSE_PASSWORD:-observa-local-clickhouse-password}
-  #   entrypoint: ["/bin/sh", "-ec"]
-  #   command:
-  #     - |
-  #       clickhouse-client --host clickhouse --user "$$CLICKHOUSE_USER" --password "$$CLICKHOUSE_PASSWORD" \
-  #         --multiquery < /schema/001-normalized-events.sql
-  #       test "$$(clickhouse-client --host clickhouse --user "$$CLICKHOUSE_USER" --password "$$CLICKHOUSE_PASSWORD" \
-  #         --query 'EXISTS TABLE observa.normalized_events')" = "1"
-  #       echo "ClickHouse schema ready: observa.normalized_events"
-  #   volumes:
-  #     - ./clickhouse/001-normalized-events.sql:/schema/001-normalized-events.sql:ro
-  #   depends_on:
-  #     clickhouse:
-  #       condition: service_healthy
-  #   networks: [observa-net]
+  # Applies the non-destructive (IF NOT EXISTS) schema on every startup and
+  # verifies that the table the processing-consumer writes to exists.
+  clickhouse-schema-init:
+    container_name: clickhouse-schema-init
+    image: clickhouse/clickhouse-server:26.8.63.7
+    restart: "no"
+    environment:
+      CLICKHOUSE_USER: observa
+      CLICKHOUSE_PASSWORD: ${OBSERVA_CLICKHOUSE_PASSWORD:-observa-local-clickhouse-password}
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        clickhouse-client --host clickhouse --user "$$CLICKHOUSE_USER" --password "$$CLICKHOUSE_PASSWORD" \
+          --multiquery < /schema/001-normalized-events.sql
+        test "$$(clickhouse-client --host clickhouse --user "$$CLICKHOUSE_USER" --password "$$CLICKHOUSE_PASSWORD" \
+          --query 'EXISTS TABLE observa.normalized_events')" = "1"
+        echo "ClickHouse schema ready: observa.normalized_events"
+    volumes:
+      - ./clickhouse/001-normalized-events.sql:/schema/001-normalized-events.sql:ro
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+    networks: [observa-net]
 
-  # # --- Processing consumer: observa.events.v1 -> Iceberg (Polaris/RustFS) + ClickHouse ---
-  # processing-consumer:
-  #   container_name: observa-processing-consumer
-  #   build:
-  #     context: ../..
-  #     dockerfile: Dockerfile
-  #     target: processing-consumer
-  #   # Bounded restarts: transient startup races recover, permanent
-  #   # configuration failures stop visibly instead of looping forever.
-  #   restart: on-failure:5
-  #   # Must exceed http.shutdown_timeout (2m) so in-flight work can drain.
-  #   stop_grace_period: 150s
-  #   environment:
-  #     OBSERVA_PROCESSING_CONSUMER_CONFIG: /app/configs/processing-consumer.local.json
-  #     # The Polaris client id and the secret come from the same variables the
-  #     # polaris-setup job uses to configure the principal.
-  #     OBSERVA_PROCESSING_ICEBERG_CLIENT_ID: ${OBSERVA_POLARIS_PROCESSING_CLIENT_ID:-observa-processing-consumer-local}
-  #     OBSERVA_POLARIS_PROCESSING_CLIENT_SECRET: ${OBSERVA_POLARIS_PROCESSING_CLIENT_SECRET:-observa-local-processing-secret}
-  #     OBSERVA_CLICKHOUSE_PASSWORD: ${OBSERVA_CLICKHOUSE_PASSWORD:-observa-local-clickhouse-password}
-  #   depends_on:
-  #     kafka:
-  #       condition: service_healthy
-  #     kafka-topic-provisioner:
-  #       condition: service_completed_successfully
-  #     rustfs:
-  #       condition: service_healthy
-  #     rustfs-bucket-init:
-  #       condition: service_completed_successfully
-  #     polaris:
-  #       condition: service_healthy
-  #     polaris-setup:
-  #       condition: service_completed_successfully
-  #     clickhouse:
-  #       condition: service_healthy
-  #     clickhouse-schema-init:
-  #       condition: service_completed_successfully
-  #   healthcheck:
-  #     # Readiness checks Kafka, the DLQ producer, the Iceberg table and ClickHouse.
-  #     test:
-  #       [
-  #         "CMD-SHELL",
-  #         "wget -q -O /dev/null http://127.0.0.1:8081/health/ready",
-  #       ]
-  #     interval: 10s
-  #     timeout: 5s
-  #     retries: 6
-  #     start_period: 120s
-  #   networks: [observa-net]
+  # --- Processing consumer: observa.events.v1 -> Iceberg (Polaris/RustFS) + ClickHouse ---
+  processing-consumer:
+    container_name: observa-processing-consumer
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+      target: processing-consumer
+    # Bounded restarts: transient startup races recover, permanent
+    # configuration failures stop visibly instead of looping forever.
+    restart: on-failure:5
+    # Must exceed http.shutdown_timeout (2m) so in-flight work can drain.
+    stop_grace_period: 150s
+    environment:
+      OBSERVA_PROCESSING_CONSUMER_CONFIG: /app/configs/processing-consumer.local.json
+      # The Polaris client id and the secret come from the same variables the
+      # polaris-setup job uses to configure the principal.
+      OBSERVA_PROCESSING_ICEBERG_CLIENT_ID: ${OBSERVA_POLARIS_PROCESSING_CLIENT_ID:-observa-processing-consumer-local}
+      OBSERVA_POLARIS_PROCESSING_CLIENT_SECRET: ${OBSERVA_POLARIS_PROCESSING_CLIENT_SECRET:-observa-local-processing-secret}
+      OBSERVA_CLICKHOUSE_PASSWORD: ${OBSERVA_CLICKHOUSE_PASSWORD:-observa-local-clickhouse-password}
+    depends_on:
+      kafka:
+        condition: service_healthy
+      kafka-topic-provisioner:
+        condition: service_completed_successfully
+      rustfs:
+        condition: service_healthy
+      rustfs-bucket-init:
+        condition: service_completed_successfully
+      polaris:
+        condition: service_healthy
+      polaris-setup:
+        condition: service_completed_successfully
+      clickhouse:
+        condition: service_healthy
+      clickhouse-schema-init:
+        condition: service_completed_successfully
+    healthcheck:
+      # Readiness checks Kafka, the DLQ producer, the Iceberg table and ClickHouse.
+      test:
+        [
+          "CMD-SHELL",
+          "wget -q -O /dev/null http://127.0.0.1:8081/health/ready",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 120s
+    networks: [observa-net]
+
+  # --- Query service: read-only actor/session API over ClickHouse ---
+  # Not published to the host; reachable through Envoy at
+  # https://127.0.0.1:8443/api/v1/... (see deploy/gateway/envoy.yaml).
+  query-service:
+    container_name: observa-query-service
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+      target: query-service
+    restart: unless-stopped
+    environment:
+      OBSERVA_QUERY_SERVICE_CONFIG: /app/configs/observa-query-service.local.json
+      OBSERVA_ENVIRONMENT: development
+      # Container addresses differ from the host-side values in the config file.
+      OBSERVA_QUERY_HTTP_ADDRESS: 0.0.0.0:8082
+      OBSERVA_QUERY_CLICKHOUSE_ENDPOINT: http://clickhouse:8123
+      # Envoy connects from this bridge network, whose subnet Docker assigns
+      # from the private ranges; only these peers may reach the API.
+      OBSERVA_QUERY_TRUSTED_PROXY_CIDRS: ${OBSERVA_QUERY_TRUSTED_PROXY_CIDRS:-172.16.0.0/12,192.168.0.0/16,10.0.0.0/8}
+      OBSERVA_CLICKHOUSE_QUERY_PASSWORD: ${OBSERVA_CLICKHOUSE_QUERY_PASSWORD:-observa-local-query-password}
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+      clickhouse-schema-init:
+        condition: service_completed_successfully
+    healthcheck:
+      # Readiness verifies that observa.normalized_events is readable.
+      test:
+        [
+          "CMD-SHELL",
+          "wget -q -O /dev/null http://127.0.0.1:8082/health/ready",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+    networks: [observa-net]
 
 volumes:
   observa_kafka_data:
@@ -553,10 +605,10 @@ volumes:
     driver: local
   observa_rustfs_data:
     driver: local
-  # observa_polaris_postgres_data:
-  #   driver: local
-  # observa_clickhouse_data:
-  #   driver: local
+  observa_polaris_postgres_data:
+    driver: local
+  observa_clickhouse_data:
+    driver: local
 
 networks:
   observa-net:

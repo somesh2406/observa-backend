@@ -5,4 +5,6 @@ toolchain go1.27.3
 use (
 	./libs/eventcontract
 	./services/ingestion
+	./services/processing-consumer
+	./services/observa-query-service
 )

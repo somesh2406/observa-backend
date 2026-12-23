@@ -1,0 +1,60 @@
+{
+  "service": "Observa Ingestion Service",
+  "environment": "development",
+  "http": {
+    "address": "0.0.0.0:8080",
+    "read_header_timeout": "5s",
+    "read_timeout": "15s",
+    "write_timeout": "15s",
+    "idle_timeout": "60s",
+    "shutdown_timeout": "15s",
+    "publish_timeout": "5s",
+    "max_body_bytes": 1048576
+  },
+  "logger": {
+    "level": "info",
+    "format": "json",
+    "add_source": false
+  },
+  "development": {
+    "allow_unauthenticated": true,
+    "tenant_id": "sample-tenant_id",
+    "source_id": "sample-source_id"
+  },
+  "kafka": {
+    "brokers": ["192.168.4.88:9092"],
+    "topic": "observa.events.v1",
+    "delivery_timeout": "5s",
+    "sasl_mechanism": "",
+    "username_secret_key": "kafka_username",
+    "password_secret_key": "kafka_password",
+    "tls": false
+  },
+  "vault": {
+    "enabled": false,
+    "address": "http://127.0.0.1:8200",
+    "kv_v2_path": "observa/ingestion",
+    "token_env": "VAULT_TOKEN",
+    "request_timeout": "3s",
+    "skip_tls_verify": false
+  },
+  "tenant_rate_limit": {
+    "requests": 100,
+    "window": "1m",
+    "redis_address": "192.168.4.85:6379",
+    "redis_username_env": "OBSERVA_TENANT_RATE_LIMIT_REDIS_USERNAME",
+    "redis_password_env": "OBSERVA_TENANT_RATE_LIMIT_REDIS_PASSWORD",
+    "redis_db": 0,
+    "redis_tls": false,
+    "dial_timeout": "2s"
+  },
+  "evidence_storage": {
+    "enabled": true,
+    "endpoint": "http://rustfs:9000",
+    "region": "us-east-1",
+    "bucket": "observa-dev-raw-evidence",
+    "access_key_env": "OBSERVA_RUSTFS_ACCESS_KEY",
+    "secret_key_env": "OBSERVA_RUSTFS_SECRET_KEY",
+    "request_timeout": "5s"
+  }
+}

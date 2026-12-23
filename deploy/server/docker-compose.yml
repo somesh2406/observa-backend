@@ -1,16 +1,17 @@
 name: observa-server
 
 services:
+
   ratelimit-config:
     build:
       context: ../..
-      dockerfile: deploy/local/rate-limit/Dockerfile
+      dockerfile: deploy/server/rate-limit/Dockerfile
     restart: "no"
     environment:
       OBSERVA_EDGE_RATE_LIMIT_REQUESTS: ${OBSERVA_EDGE_RATE_LIMIT_REQUESTS:-100}
       OBSERVA_EDGE_RATE_LIMIT_UNIT: ${OBSERVA_EDGE_RATE_LIMIT_UNIT:-Second}
     volumes:
-      - ../local/rate-limit/config.yaml.tmpl:/template/config.yaml.tmpl:ro
+      - ./rate-limit/config.yaml.tmpl:/template/config.yaml.tmpl:ro
       - observa_ratelimit_config:/output
     networks:
       - observa-net
@@ -20,7 +21,7 @@ services:
     image: envoyproxy/ratelimit@sha256:b95206e32b1a5f824fb06062fbb85bbdfb7f5de54135e92afe8462f22c979681
     restart: unless-stopped
     extra_hosts:
-      - "host.docker.internal:host-gateway"
+      - host.docker.internal:host-gateway
     environment:
       REDIS_SOCKET_TYPE: tcp
       REDIS_URL: ${OBSERVA_EDGE_REDIS_URL:?set OBSERVA_EDGE_REDIS_URL}
@@ -58,7 +59,9 @@ services:
     volumes:
       - observa_rustfs_data:/data
     healthcheck:
-      test: ["CMD-SHELL", "curl --fail http://127.0.0.1:9000/health"]
+      test:
+        - CMD-SHELL
+        - curl --fail http://127.0.0.1:9000/health
       interval: 10s
       timeout: 5s
       retries: 12
@@ -76,21 +79,42 @@ services:
       AWS_DEFAULT_REGION: us-east-1
       AWS_ENDPOINT_URL: http://rustfs:9000
       OBSERVA_RUSTFS_RETENTION_DAYS: ${OBSERVA_RUSTFS_RETENTION_DAYS:-30}
-    entrypoint: ["/bin/sh", "-ec"]
+    entrypoint:
+      - /bin/sh
+      - -ec
     command:
       - |
-        case "$$OBSERVA_RUSTFS_RETENTION_DAYS" in ''|0|*[!0-9]*) echo "OBSERVA_RUSTFS_RETENTION_DAYS must be a positive integer" >&2; exit 1 ;; esac
-        aws s3api head-bucket --bucket observa-warehouse >/dev/null 2>&1 || \
+        case "$$OBSERVA_RUSTFS_RETENTION_DAYS" in
+          ''|0|*[!0-9]*)
+            echo "OBSERVA_RUSTFS_RETENTION_DAYS must be a positive integer" >&2
+            exit 1
+            ;;
+        esac
+
+        aws s3api head-bucket --bucket observa-warehouse >/dev/null 2>&1 ||
           aws s3api create-bucket --bucket observa-warehouse --object-lock-enabled-for-bucket
-        aws s3api put-bucket-versioning --bucket observa-warehouse --versioning-configuration Status=Enabled
-        aws s3api put-object-lock-configuration --bucket observa-warehouse \
+
+        aws s3api put-bucket-versioning \
+          --bucket observa-warehouse \
+          --versioning-configuration Status=Enabled
+
+        aws s3api put-object-lock-configuration \
+          --bucket observa-warehouse \
           --object-lock-configuration "{\"ObjectLockEnabled\":\"Enabled\",\"Rule\":{\"DefaultRetention\":{\"Mode\":\"COMPLIANCE\",\"Days\":$$OBSERVA_RUSTFS_RETENTION_DAYS}}}"
-        aws s3api head-bucket --bucket observa-raw-evidence >/dev/null 2>&1 || \
+
+        aws s3api head-bucket --bucket observa-raw-evidence >/dev/null 2>&1 ||
           aws s3api create-bucket --bucket observa-raw-evidence --object-lock-enabled-for-bucket
-        aws s3api put-bucket-versioning --bucket observa-raw-evidence --versioning-configuration Status=Enabled
-        aws s3api put-object-lock-configuration --bucket observa-raw-evidence \
+
+        aws s3api put-bucket-versioning \
+          --bucket observa-raw-evidence \
+          --versioning-configuration Status=Enabled
+
+        aws s3api put-object-lock-configuration \
+          --bucket observa-raw-evidence \
           --object-lock-configuration "{\"ObjectLockEnabled\":\"Enabled\",\"Rule\":{\"DefaultRetention\":{\"Mode\":\"COMPLIANCE\",\"Days\":$$OBSERVA_RUSTFS_RETENTION_DAYS}}}"
-        aws s3api put-bucket-lifecycle-configuration --bucket observa-raw-evidence \
+
+        aws s3api put-bucket-lifecycle-configuration \
+          --bucket observa-raw-evidence \
           --lifecycle-configuration "{\"Rules\":[{\"ID\":\"expire-raw-evidence-after-retention\",\"Status\":\"Enabled\",\"Filter\":{\"Prefix\":\"\"},\"Expiration\":{\"Days\":$$OBSERVA_RUSTFS_RETENTION_DAYS},\"NoncurrentVersionExpiration\":{\"NoncurrentDays\":$$OBSERVA_RUSTFS_RETENTION_DAYS}}]}"
     depends_on:
       rustfs:
@@ -106,14 +130,14 @@ services:
       target: topic-provisioner
     restart: "no"
     extra_hosts:
-      - "host.docker.internal:host-gateway"
+      - host.docker.internal:host-gateway
     environment:
       KAFKA_BROKERS: ${OBSERVA_KAFKA_BROKERS:?set OBSERVA_KAFKA_BROKERS}
-      OBSERVA_ENVIRONMENT: ${OBSERVA_TOPIC_CATALOG_ENV:-local}
+      OBSERVA_ENVIRONMENT: ${OBSERVA_TOPIC_CATALOG_ENV:-development}
       KAFKA_TOPIC_CATALOG: /app/topics.yaml
       KAFKA_TLS: ${OBSERVA_KAFKA_TLS:-false}
     volumes:
-      - ../local/kafka/topics.yaml:/app/topics.yaml:ro
+      - ./kafka/topics.yaml:/app/topics.yaml:ro
     networks:
       - observa-net
 
@@ -125,19 +149,22 @@ services:
       target: ingestion
     restart: unless-stopped
     extra_hosts:
-      - "host.docker.internal:host-gateway"
+      - host.docker.internal:host-gateway
     environment:
-      OBSERVA_CONFIG_FILE: /app/configs/ingestion.local.json
+      OBSERVA_CONFIG_FILE: /etc/observa/ingestion.json
       OBSERVA_ENVIRONMENT: ${OBSERVA_ENVIRONMENT:-development}
       OBSERVA_HTTP_ADDRESS: 0.0.0.0:8080
-      OBSERVA_DEVELOPMENT_ALLOW_UNAUTHENTICATED: ${OBSERVA_DEVELOPMENT_ALLOW_UNAUTHENTICATED:-false}
+
+      OBSERVA_DEVELOPMENT_ALLOW_UNAUTHENTICATED: ${OBSERVA_DEVELOPMENT_ALLOW_UNAUTHENTICATED:-true}
+      OBSERVA_DEVELOPMENT_TENANT_ID: ${OBSERVA_DEVELOPMENT_TENANT_ID:?set OBSERVA_DEVELOPMENT_TENANT_ID}
+      OBSERVA_DEVELOPMENT_SOURCE_ID: ${OBSERVA_DEVELOPMENT_SOURCE_ID:?set OBSERVA_DEVELOPMENT_SOURCE_ID}
 
       OBSERVA_KAFKA_BROKERS: ${OBSERVA_KAFKA_BROKERS:?set OBSERVA_KAFKA_BROKERS}
       OBSERVA_KAFKA_TOPIC: ${OBSERVA_KAFKA_TOPIC:-observa.events.v1}
       OBSERVA_KAFKA_TLS: ${OBSERVA_KAFKA_TLS:-false}
       OBSERVA_KAFKA_SASL_MECHANISM: ${OBSERVA_KAFKA_SASL_MECHANISM:-}
 
-      OBSERVA_VAULT_ENABLED: "false"
+      OBSERVA_VAULT_ENABLED: ${OBSERVA_VAULT_ENABLED:-false}
 
       OBSERVA_TENANT_RATE_LIMIT_REQUESTS: ${OBSERVA_TENANT_RATE_LIMIT_REQUESTS:-100}
       OBSERVA_TENANT_RATE_LIMIT_WINDOW: ${OBSERVA_TENANT_RATE_LIMIT_WINDOW:-1m}
@@ -155,15 +182,295 @@ services:
       OBSERVA_EVIDENCE_STORAGE_ACCESS_KEY_ENV: OBSERVA_RUSTFS_ACCESS_KEY
       OBSERVA_EVIDENCE_STORAGE_SECRET_KEY_ENV: OBSERVA_RUSTFS_SECRET_KEY
       OBSERVA_EVIDENCE_STORAGE_REQUEST_TIMEOUT: 5s
+
       OBSERVA_RUSTFS_ACCESS_KEY: ${OBSERVA_RUSTFS_ACCESS_KEY:?set OBSERVA_RUSTFS_ACCESS_KEY}
       OBSERVA_RUSTFS_SECRET_KEY: ${OBSERVA_RUSTFS_SECRET_KEY:?set OBSERVA_RUSTFS_SECRET_KEY}
+
+    volumes:
+      - ./configs/ingestion.development.json:/etc/observa/ingestion.json:ro
     depends_on:
       kafka-topic-provisioner:
         condition: service_completed_successfully
       rustfs-bucket-init:
         condition: service_completed_successfully
     healthcheck:
-      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/health/ready"]
+      test:
+        - CMD-SHELL
+        - wget -q -O /dev/null http://127.0.0.1:8080/health/ready
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+    networks:
+      - observa-net
+
+  polaris-postgres:
+    container_name: observa-polaris-postgres
+    image: postgres:18.6
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: polaris
+      POSTGRES_USER: polaris
+      POSTGRES_PASSWORD: ${OBSERVA_POLARIS_DB_PASSWORD:?set OBSERVA_POLARIS_DB_PASSWORD}
+    volumes:
+      - observa_polaris_postgres_data:/var/lib/postgresql
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -h "$$(hostname)" -U polaris -d polaris
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+    networks:
+      - observa-net
+
+  polaris-db-schema-init:
+    container_name: polaris-db-schema-init
+    image: postgres:18.6
+    restart: "no"
+    environment:
+      PGPASSWORD: ${OBSERVA_POLARIS_DB_PASSWORD:?set OBSERVA_POLARIS_DB_PASSWORD}
+    entrypoint:
+      - psql
+      - --no-psqlrc
+      - -v
+      - ON_ERROR_STOP=1
+      - -v
+      - polaris_user=polaris
+      - --host=polaris-postgres
+      - --username=polaris
+      - --dbname=polaris
+      - --file=/schema/create-polaris-schema.sql
+    volumes:
+      - ./polaris/create-polaris-schema.sql:/schema/create-polaris-schema.sql:ro
+    depends_on:
+      polaris-postgres:
+        condition: service_healthy
+    networks:
+      - observa-net
+
+  polaris-bootstrap:
+    container_name: polaris-bootstrap
+    image: apache/polaris-admin-tool:1.8.0
+    restart: "no"
+    environment:
+      POLARIS_PERSISTENCE_TYPE: relational-jdbc
+      POLARIS_PERSISTENCE_RELATIONAL_JDBC_DATABASE_TYPE: postgresql
+      QUARKUS_DATASOURCE_JDBC_URL: jdbc:postgresql://polaris-postgres:5432/polaris
+      QUARKUS_DATASOURCE_USERNAME: polaris
+      QUARKUS_DATASOURCE_PASSWORD: ${OBSERVA_POLARIS_DB_PASSWORD:?set OBSERVA_POLARIS_DB_PASSWORD}
+    command:
+      - bootstrap
+      - --realm=POLARIS
+      - --credential=POLARIS,${OBSERVA_POLARIS_ROOT_CLIENT_ID:?set OBSERVA_POLARIS_ROOT_CLIENT_ID},${OBSERVA_POLARIS_ROOT_CLIENT_SECRET:?set OBSERVA_POLARIS_ROOT_CLIENT_SECRET}
+    depends_on:
+      polaris-db-schema-init:
+        condition: service_completed_successfully
+    networks:
+      - observa-net
+
+  polaris:
+    container_name: observa-polaris
+    image: apache/polaris:1.8.0
+    restart: unless-stopped
+    environment:
+      POLARIS_PERSISTENCE_TYPE: relational-jdbc
+      POLARIS_PERSISTENCE_RELATIONAL_JDBC_DATABASE_TYPE: postgresql
+      QUARKUS_DATASOURCE_JDBC_URL: jdbc:postgresql://polaris-postgres:5432/polaris
+      QUARKUS_DATASOURCE_USERNAME: polaris
+      QUARKUS_DATASOURCE_PASSWORD: ${OBSERVA_POLARIS_DB_PASSWORD:?set OBSERVA_POLARIS_DB_PASSWORD}
+      POLARIS_REALM_CONTEXT_REALMS: POLARIS
+      QUARKUS_OTEL_SDK_DISABLED: "true"
+      polaris.authentication.token-broker.type: symmetric-key
+      polaris.authentication.token-broker.symmetric-key.secret: ${OBSERVA_POLARIS_TOKEN_SIGNING_SECRET:?set OBSERVA_POLARIS_TOKEN_SIGNING_SECRET}
+      AWS_REGION: us-east-1
+      AWS_ACCESS_KEY_ID: ${OBSERVA_RUSTFS_ACCESS_KEY:?set OBSERVA_RUSTFS_ACCESS_KEY}
+      AWS_SECRET_ACCESS_KEY: ${OBSERVA_RUSTFS_SECRET_KEY:?set OBSERVA_RUSTFS_SECRET_KEY}
+    depends_on:
+      polaris-bootstrap:
+        condition: service_completed_successfully
+      rustfs:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - curl
+        - --fail
+        - --silent
+        - --max-time
+        - "5"
+        - http://localhost:8182/q/health
+      interval: 5s
+      timeout: 6s
+      retries: 24
+      start_period: 30s
+    networks:
+      - observa-net
+
+  polaris-setup:
+    container_name: polaris-setup
+    build:
+      context: ./polaris
+    restart: "no"
+    environment:
+      POLARIS_URL: http://polaris:8181
+      POLARIS_REALM: POLARIS
+      POLARIS_ROOT_CLIENT_ID: ${OBSERVA_POLARIS_ROOT_CLIENT_ID:?set OBSERVA_POLARIS_ROOT_CLIENT_ID}
+      POLARIS_ROOT_CLIENT_SECRET: ${OBSERVA_POLARIS_ROOT_CLIENT_SECRET:?set OBSERVA_POLARIS_ROOT_CLIENT_SECRET}
+      POLARIS_CATALOG: ${OBSERVA_POLARIS_CATALOG:-observa_development}
+      POLARIS_STORAGE_BASE: ${OBSERVA_POLARIS_STORAGE_BASE:-s3://observa-warehouse}
+      POLARIS_STORAGE_ENDPOINT: http://rustfs:9000
+      POLARIS_STORAGE_ENDPOINT_INTERNAL: http://rustfs:9000
+      POLARIS_STORAGE_REGION: us-east-1
+      POLARIS_CATALOG_ROLE: processing_consumer_writer
+      POLARIS_PRINCIPAL_ROLE: processing_consumer
+      POLARIS_PRINCIPAL: observa-processing-consumer
+      POLARIS_PRINCIPAL_CLIENT_ID: ${OBSERVA_POLARIS_PROCESSING_CLIENT_ID:?set OBSERVA_POLARIS_PROCESSING_CLIENT_ID}
+      POLARIS_PRINCIPAL_CLIENT_SECRET: ${OBSERVA_POLARIS_PROCESSING_CLIENT_SECRET:?set OBSERVA_POLARIS_PROCESSING_CLIENT_SECRET}
+    volumes:
+      - ./polaris/setup-catalog.sh:/polaris/setup-catalog.sh:ro
+    tmpfs:
+      - /tmp
+    depends_on:
+      polaris:
+        condition: service_healthy
+      rustfs-bucket-init:
+        condition: service_completed_successfully
+    networks:
+      - observa-net
+
+  clickhouse:
+    container_name: observa-clickhouse
+    image: clickhouse/clickhouse-server:26.8.63.7
+    restart: unless-stopped
+    environment:
+      CLICKHOUSE_DB: observa
+      CLICKHOUSE_USER: observa
+      CLICKHOUSE_PASSWORD: ${OBSERVA_CLICKHOUSE_PASSWORD:?set OBSERVA_CLICKHOUSE_PASSWORD}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "0"
+      OBSERVA_CLICKHOUSE_QUERY_PASSWORD: ${OBSERVA_CLICKHOUSE_QUERY_PASSWORD:?set OBSERVA_CLICKHOUSE_QUERY_PASSWORD}
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    volumes:
+      - observa_clickhouse_data:/var/lib/clickhouse
+      - ./clickhouse/users.d/observa-query.xml:/etc/clickhouse-server/users.d/observa-query.xml:ro
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - clickhouse-client --host "$$(hostname)" --user "$$CLICKHOUSE_USER" --password "$$CLICKHOUSE_PASSWORD" --query 'SELECT 1' >/dev/null
+      interval: 5s
+      timeout: 5s
+      retries: 24
+      start_period: 15s
+    networks:
+      - observa-net
+
+  clickhouse-schema-init:
+    container_name: clickhouse-schema-init
+    image: clickhouse/clickhouse-server:26.8.63.7
+    restart: "no"
+    environment:
+      CLICKHOUSE_USER: observa
+      CLICKHOUSE_PASSWORD: ${OBSERVA_CLICKHOUSE_PASSWORD:?set OBSERVA_CLICKHOUSE_PASSWORD}
+    entrypoint:
+      - /bin/sh
+      - -ec
+    command:
+      - |
+        clickhouse-client --host clickhouse --user "$$CLICKHOUSE_USER" --password "$$CLICKHOUSE_PASSWORD" \
+          --multiquery < /schema/001-normalized-events.sql
+
+        test "$$(clickhouse-client --host clickhouse --user "$$CLICKHOUSE_USER" --password "$$CLICKHOUSE_PASSWORD" \
+          --query 'EXISTS TABLE observa.normalized_events')" = "1"
+
+        echo "ClickHouse schema ready: observa.normalized_events"
+    volumes:
+      - ./clickhouse/001-normalized-events.sql:/schema/001-normalized-events.sql:ro
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+    networks:
+      - observa-net
+
+  processing-consumer:
+    container_name: observa-processing-consumer
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+      target: processing-consumer
+    restart: on-failure:5
+    stop_grace_period: 150s
+    environment:
+      OBSERVA_PROCESSING_CONSUMER_CONFIG: /etc/observa/processing-consumer.json
+
+      OBSERVA_PROCESSING_ICEBERG_CLIENT_ID: ${OBSERVA_POLARIS_PROCESSING_CLIENT_ID:?set OBSERVA_POLARIS_PROCESSING_CLIENT_ID}
+      OBSERVA_POLARIS_PROCESSING_CLIENT_SECRET: ${OBSERVA_POLARIS_PROCESSING_CLIENT_SECRET:?set OBSERVA_POLARIS_PROCESSING_CLIENT_SECRET}
+      OBSERVA_PROCESSING_ICEBERG_CATALOG_NAME: ${OBSERVA_POLARIS_CATALOG:-observa_development}
+      OBSERVA_PROCESSING_ICEBERG_WAREHOUSE: ${OBSERVA_POLARIS_STORAGE_BASE:-s3://observa-warehouse}
+
+      OBSERVA_CLICKHOUSE_PASSWORD: ${OBSERVA_CLICKHOUSE_PASSWORD:?set OBSERVA_CLICKHOUSE_PASSWORD}
+
+      OBSERVA_PROCESSING_KAFKA_BROKERS: ${OBSERVA_KAFKA_BROKERS:?set OBSERVA_KAFKA_BROKERS}
+      OBSERVA_PROCESSING_KAFKA_TLS: ${OBSERVA_KAFKA_TLS:-false}
+      OBSERVA_PROCESSING_VAULT_ENABLED: ${OBSERVA_VAULT_ENABLED:-false}
+    volumes:
+      - ./configs/processing-consumer.dev.json:/etc/observa/processing-consumer.json:ro
+    depends_on:
+      kafka-topic-provisioner:
+        condition: service_completed_successfully
+      rustfs:
+        condition: service_healthy
+      rustfs-bucket-init:
+        condition: service_completed_successfully
+      polaris:
+        condition: service_healthy
+      polaris-setup:
+        condition: service_completed_successfully
+      clickhouse:
+        condition: service_healthy
+      clickhouse-schema-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - wget -q -O /dev/null http://127.0.0.1:8081/health/ready
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 120s
+    networks:
+      - observa-net
+
+  query-service:
+    container_name: observa-query-service
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+      target: query-service
+    restart: unless-stopped
+    environment:
+      OBSERVA_QUERY_SERVICE_CONFIG: /etc/observa/query-service.json
+      OBSERVA_ENVIRONMENT: ${OBSERVA_ENVIRONMENT:-development}
+      OBSERVA_QUERY_HTTP_ADDRESS: 0.0.0.0:8082
+      OBSERVA_QUERY_CLICKHOUSE_ENDPOINT: http://clickhouse:8123
+      OBSERVA_QUERY_TRUSTED_PROXY_CIDRS: ${OBSERVA_QUERY_TRUSTED_PROXY_CIDRS:-172.16.0.0/12,192.168.0.0/16,10.0.0.0/8}
+      OBSERVA_CLICKHOUSE_QUERY_PASSWORD: ${OBSERVA_CLICKHOUSE_QUERY_PASSWORD:?set OBSERVA_CLICKHOUSE_QUERY_PASSWORD}
+      OBSERVA_QUERY_DEVELOPMENT_ALLOW_UNAUTHENTICATED: ${OBSERVA_DEVELOPMENT_ALLOW_UNAUTHENTICATED:-true}
+      OBSERVA_QUERY_DEVELOPMENT_TENANT_ID: ${OBSERVA_DEVELOPMENT_TENANT_ID:?set OBSERVA_DEVELOPMENT_TENANT_ID}
+    volumes:
+      - ./configs/observa-query-service.dev.json:/etc/observa/query-service.json:ro
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+      clickhouse-schema-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - wget -q -O /dev/null http://127.0.0.1:8082/health/ready
       interval: 5s
       timeout: 3s
       retries: 12
@@ -178,16 +485,27 @@ services:
       dockerfile: deploy/gateway/Dockerfile
     restart: unless-stopped
     environment:
-      OBSERVA_JWT_ISSUER: ${OBSERVA_JWT_ISSUER:-https://pahalsso.nimblelos.com/}
-      OBSERVA_JWT_AUDIENCE: ${OBSERVA_JWT_AUDIENCE:-observa-gateway}
-      OBSERVA_JWKS_URL: ${OBSERVA_JWKS_URL:-https://pahalsso.nimblelos.com/oidc/jwks}
-      OBSERVA_JWKS_HOST: ${OBSERVA_JWKS_HOST:-pahalsso.nimblelos.com}
-      OBSERVA_JWKS_PORT: ${OBSERVA_JWKS_PORT:-443}
-      OBSERVA_CORS_ALLOWED_ORIGIN: ${OBSERVA_CORS_ALLOWED_ORIGIN:-http://localhost:5173}
+      OBSERVA_GATEWAY_HOST: ${OBSERVA_GATEWAY_HOST:-*}
+      OBSERVA_CORS_ALLOWED_ORIGIN_REGEX: ${OBSERVA_CORS_ALLOWED_ORIGIN_REGEX:?set OBSERVA_CORS_ALLOWED_ORIGIN_REGEX}
     volumes:
-      - ../gateway/envoy.yaml:/etc/envoy/envoy.yaml:ro
-      - ${OBSERVA_GATEWAY_TLS_CERT_FILE:-../gateway/local/tls.crt}:/etc/envoy/certs/tls.crt:ro
-      - ${OBSERVA_GATEWAY_TLS_KEY_FILE:-../gateway/local/tls.key}:/etc/envoy/certs/tls.key:ro
+      - type: bind
+        source: ../gateway/envoy.yaml
+        target: /etc/envoy/envoy.yaml
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${OBSERVA_GATEWAY_TLS_CERT_FILE:-/ssl/nimblelos_combined.pem}
+        target: /etc/envoy/certs/tls.crt
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${OBSERVA_GATEWAY_TLS_KEY_FILE:-/ssl/nimblelos.key.pem}
+        target: /etc/envoy/certs/tls.key
+        read_only: true
+        bind:
+          create_host_path: false
     ports:
       - "0.0.0.0:8443:8443"
     depends_on:
@@ -195,8 +513,12 @@ services:
         condition: service_healthy
       ratelimit:
         condition: service_started
+      query-service:
+        condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "curl --fail --silent http://127.0.0.1:9901/ready >/dev/null"]
+      test:
+        - CMD-SHELL
+        - curl --fail --silent http://127.0.0.1:9901/ready >/dev/null
       interval: 5s
       timeout: 3s
       retries: 12
@@ -204,9 +526,15 @@ services:
     networks:
       - observa-net
 
+
 volumes:
   observa_ratelimit_config:
+    driver: local
   observa_rustfs_data:
+    driver: local
+  observa_polaris_postgres_data:
+    driver: local
+  observa_clickhouse_data:
     driver: local
 
 networks:

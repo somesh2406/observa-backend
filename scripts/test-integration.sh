@@ -52,7 +52,7 @@ request() {
 }
 
 status() {
-    request /local/null /local/null "$@"
+    request /dev/null /dev/null "$@"
 }
 
 # Wait for a gateway endpoint to return the expected status.
@@ -63,7 +63,7 @@ wait_for_status() {
     actual="000"
 
     while [ "$tries" -lt 60 ]; do
-        if actual="$(status "$BASE_URL$path" 2>/local/null)"; then
+        if actual="$(status "$BASE_URL$path" 2>/dev/null)"; then
             :
         else
             actual="000"
@@ -87,7 +87,7 @@ expect_status() {
     description="$2"
     shift 2
 
-    if actual="$(status "$@" 2>/local/null)"; then
+    if actual="$(status "$@" 2>/dev/null)"; then
         :
     else
         actual="000"
@@ -148,11 +148,11 @@ expect_status 401 "Unauthenticated event ingestion" \
     "$BASE_URL/v1/events"
 
 expect_status 401 "Unauthenticated query" \
-    "$BASE_URL/v1/users/integration-smoke-user/activity"
+    "$BASE_URL/api/v1/actors/integration-smoke-user/activities"
 
 expect_status 401 "Invalid JWT rejection" \
     -H 'Authorization: Bearer invalid.invalid.invalid' \
-    "$BASE_URL/v1/users/integration-smoke-user/activity"
+    "$BASE_URL/api/v1/actors/integration-smoke-user/activities"
 
 # 3. CORS preflight.
 assert_preflight \
@@ -161,7 +161,7 @@ assert_preflight \
     authorization,content-type
 
 assert_preflight \
-    /v1/users/integration-smoke-user/activity \
+    /api/v1/actors/integration-smoke-user/activities \
     GET \
     authorization
 
@@ -171,7 +171,7 @@ if actual="$(request "$TMP_DIR/denied-body" "$TMP_DIR/denied-headers" \
     -H 'Origin: https://not-allowed.invalid' \
     -H 'Access-Control-Request-Method: GET' \
     -H 'Access-Control-Request-Headers: authorization' \
-    "$BASE_URL/v1/users/integration-smoke-user/activity")"; then
+    "$BASE_URL/api/v1/actors/integration-smoke-user/activities")"; then
     :
 else
     actual="000"
@@ -246,7 +246,7 @@ EOF
 
         if query_status="$(request "$TMP_DIR/query-body" "$TMP_DIR/query-headers" \
             -H "Authorization: Bearer $TEST_JWT" \
-            "$BASE_URL/v1/users/$user_id/activity?limit=20")"; then
+            "$BASE_URL/api/v1/actors/$user_id/activities?limit=20")"; then
             :
         else
             query_status="000"

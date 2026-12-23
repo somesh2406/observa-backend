@@ -89,6 +89,11 @@ func (h *Handler) ready(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) ingest(w http.ResponseWriter, r *http.Request) {
+	h.logger.Debug("ingest request received",
+		"request_id", r.Header.Get("X-Request-Id"),
+		"content_length", r.ContentLength,
+		"content_type", r.Header.Get("Content-Type"),
+	)
 	mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil || mediaType != cloudEventsJSON {
 		writeError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Content-Type must be application/cloudevents+json")

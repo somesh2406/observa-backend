@@ -1,0 +1,22 @@
+apiVersion: observa.io/v1
+kind: KafkaTopicCatalogue
+
+defaults:
+  cleanupPolicy: delete
+  compressionType: producer
+  maxMessageBytes: 2097152
+
+environments:
+  development:
+    replicationFactor: 3
+    minInsyncReplicas: 2
+    topics:
+      - name: observa.events.v1
+        partitions: 12
+        retentionMs: 604800000
+        retentionBytes: 107374182400
+
+      - name: observa.events.dlq.v1
+        partitions: 3
+        retentionMs: 1209600000
+        retentionBytes: 21474836480

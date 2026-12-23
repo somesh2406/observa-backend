@@ -8,8 +8,8 @@ defaults:
 
 environments:
   development:
-    replicationFactor: 3
-    minInsyncReplicas: 2
+    replicationFactor: 1
+    minInsyncReplicas: 1
     topics:
       - name: observa.events.v1
         partitions: 12

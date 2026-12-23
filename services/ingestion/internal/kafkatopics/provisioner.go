@@ -388,28 +388,38 @@ func validateTopicReadiness(
 	detail kadm.TopicDetail,
 	desired DesiredTopic,
 ) (bool, string, error) {
+	actualPartitions := len(detail.Partitions)
 
-	if len(detail.Partitions) != int(desired.Partitions) {
+	// Fewer partitions than expected means Kafka metadata
+	// is not fully visible yet. This is a retryable condition.
+	if actualPartitions < int(desired.Partitions) {
+		return false, fmt.Sprintf(
+			"partitions are not yet fully visible: desired=%d actual=%d",
+			desired.Partitions,
+			actualPartitions,
+		), nil
+	}
+
+	// More partitions than expected indicates configuration drift.
+	if actualPartitions > int(desired.Partitions) {
 		return false, "", fmt.Errorf(
 			"partition drift: desired=%d actual=%d",
 			desired.Partitions,
-			len(detail.Partitions),
+			actualPartitions,
 		)
 	}
 
-	// Verify each expected partition explicitly.
 	for partitionID := int32(0); partitionID < desired.Partitions; partitionID++ {
 		partition, exists := detail.Partitions[partitionID]
 
 		if !exists {
-			return false,
-				fmt.Sprintf(
-					"partition %d is not yet visible",
-					partitionID,
-				),
-				nil
+			return false, fmt.Sprintf(
+				"partition %d is not yet visible",
+				partitionID,
+			), nil
 		}
 
+		// Handle partition metadata errors.
 		if partition.Err != nil {
 			if !isRetryable(partition.Err) {
 				return false, "", fmt.Errorf(
@@ -419,80 +429,57 @@ func validateTopicReadiness(
 				)
 			}
 
-			return false,
-				fmt.Sprintf(
-					"partition %d metadata is not ready: %v",
-					partitionID,
-					partition.Err,
-				),
-				nil
+			return false, fmt.Sprintf(
+				"partition %d metadata is not ready: %v",
+				partitionID,
+				partition.Err,
+			), nil
 		}
 
+		// Verify configured replication factor.
 		if len(partition.Replicas) != int(desired.ReplicationFactor) {
 			return false, "", fmt.Errorf(
-				"partition %d replication drift: desired=%d actual=%d",
+				"partition %d replica drift: desired=%d actual=%d",
 				partitionID,
 				desired.ReplicationFactor,
 				len(partition.Replicas),
 			)
 		}
 
-		if partition.Leader < 0 {
-			return false,
-				fmt.Sprintf(
-					"partition %d has no elected leader",
-					partitionID,
-				),
-				nil
-		}
-
+		// No offline replicas are acceptable for readiness.
 		if len(partition.OfflineReplicas) > 0 {
-			return false,
-				fmt.Sprintf(
-					"partition %d has %d offline replicas",
-					partitionID,
-					len(partition.OfflineReplicas),
-				),
-				nil
+			return false, fmt.Sprintf(
+				"partition %d has offline replicas: %v",
+				partitionID,
+				partition.OfflineReplicas,
+			), nil
 		}
 
+		// Verify minimum in-sync replicas.
 		if len(partition.ISR) < int(desired.MinInsyncReplicas) {
-			return false,
-				fmt.Sprintf(
-					"partition %d ISR insufficient: required=%d actual=%d",
-					partitionID,
-					desired.MinInsyncReplicas,
-					len(partition.ISR),
-				),
-				nil
+			return false, fmt.Sprintf(
+				"partition %d ISR is not ready: required=%d actual=%d",
+				partitionID,
+				desired.MinInsyncReplicas,
+				len(partition.ISR),
+			), nil
 		}
 
-		if !containsBroker(partition.Replicas, partition.Leader) {
-			return false, "", fmt.Errorf(
-				"partition %d leader %d is not in assigned replicas",
+		// A valid leader must exist.
+		if partition.Leader < 0 {
+			return false, fmt.Sprintf(
+				"partition %d has no leader",
+				partitionID,
+			), nil
+		}
+
+		// The partition leader must be in the ISR.
+		if !containsBroker(partition.ISR, partition.Leader) {
+			return false, fmt.Sprintf(
+				"partition %d leader %d is not in ISR",
 				partitionID,
 				partition.Leader,
-			)
-		}
-
-		if !containsBroker(partition.ISR, partition.Leader) {
-			return false,
-				fmt.Sprintf(
-					"partition %d leader %d is not in ISR",
-					partitionID,
-					partition.Leader,
-				),
-				nil
-		}
-
-		for _, broker := range partition.ISR {
-			if !containsBroker(partition.Replicas, broker) {
-				return false, "", fmt.Errorf(
-					"partition %d contains unassigned broker %d in ISR",
-					partitionID,
-					broker,
-				)
-			}
+			), nil
 		}
 	}
 

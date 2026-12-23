@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -260,115 +261,407 @@ func setDefaults(v *viper.Viper) {
 }
 
 func (c Config) Validate() error {
-	if strings.TrimSpace(c.Environment) == "" {
-		return errors.New("environment is required")
+	// Service identity and environment.
+	if strings.TrimSpace(c.Service) == "" ||
+		c.Service != strings.TrimSpace(c.Service) {
+		return errors.New("service is required and must not contain surrounding whitespace")
 	}
+
+	if strings.TrimSpace(c.Environment) == "" ||
+		c.Environment != strings.TrimSpace(c.Environment) {
+		return errors.New("environment is required and must not contain surrounding whitespace")
+	}
+
+	// HTTP listener.
+	if strings.TrimSpace(c.HTTP.Address) == "" ||
+		c.HTTP.Address != strings.TrimSpace(c.HTTP.Address) {
+		return errors.New("http.address is required and must not contain surrounding whitespace")
+	}
+
+	if err := validateHostPort(c.HTTP.Address, true); err != nil {
+		return fmt.Errorf("http.address is invalid: %w", err)
+	}
+
+	// Unauthenticated development mode must be explicitly local.
 	if c.Development.AllowUnauthenticated {
 		if c.Environment != "development" {
-			return errors.New("development.allow_unauthenticated may be enabled only when environment=development")
+			return errors.New(
+				"development.allow_unauthenticated may be enabled only when environment=development",
+			)
 		}
-		if strings.TrimSpace(c.Development.TenantID) == "" || strings.TrimSpace(c.Development.SourceID) == "" {
-			return errors.New("development tenant_id and source_id are required when unauthenticated development mode is enabled")
+
+		if strings.TrimSpace(c.Development.TenantID) == "" ||
+			strings.TrimSpace(c.Development.SourceID) == "" {
+			return errors.New(
+				"development tenant_id and development.source_id are required when unauthenticated development mode is enabled",
+			)
 		}
-		// host, _, err := net.SplitHostPort(c.HTTP.Address)
-		// if err != nil || !isExplicitLoopbackIP(host) {
-		// 	return errors.New("unauthenticated development mode must bind explicitly to 127.0.0.1 or ::1")
-		// }
-	}
-	if len(c.Kafka.Brokers) == 0 {
-		return errors.New("at least one Kafka broker is required")
-	}
-	for i, broker := range c.Kafka.Brokers {
-		broker = strings.TrimSpace(broker)
-		if broker == "" {
-			return fmt.Errorf("kafka.brokers[%d] must not be empty", i)
-		}
-		if _, _, err := net.SplitHostPort(broker); err != nil {
-			return fmt.Errorf("kafka.brokers[%d] must be a host:port address: %w", i, err)
+
+		host, _, err := net.SplitHostPort(c.HTTP.Address)
+		if err != nil || !isExplicitLoopbackIP(host) {
+			return errors.New(
+				"unauthenticated development mode must bind explicitly to 127.0.0.1 or ::1",
+			)
 		}
 	}
-	if strings.TrimSpace(c.Kafka.Topic) == "" {
-		return errors.New("Kafka topic is required")
-	}
-	if c.Kafka.SASLMechanism == "PLAIN" && !c.Kafka.TLS {
-		return errors.New("Kafka SASL PLAIN requires kafka.tls=true")
-	}
+
+	// HTTP limits and timeouts.
 	if c.HTTP.MaxBodyBytes < 1 || c.HTTP.MaxBodyBytes > 16<<20 {
 		return errors.New("http.max_body_bytes must be between 1 byte and 16 MiB")
 	}
 
-	if c.HTTP.ReadHeaderTimeout <= 0 || c.HTTP.ReadTimeout <= 0 ||
-		c.HTTP.WriteTimeout <= 0 || c.HTTP.IdleTimeout <= 0 ||
-		c.HTTP.ShutdownTimeout <= 0 || c.HTTP.PublishTimeout <= 0 ||
-		c.Kafka.DeliveryTimeout <= 0 || c.Vault.RequestTimeout <= 0 ||
-		c.TenantRateLimit.DialTimeout <= 0 || c.EvidenceStorage.RequestTimeout <= 0 {
+	if c.HTTP.ReadHeaderTimeout <= 0 ||
+		c.HTTP.ReadTimeout <= 0 ||
+		c.HTTP.WriteTimeout <= 0 ||
+		c.HTTP.IdleTimeout <= 0 ||
+		c.HTTP.ShutdownTimeout <= 0 ||
+		c.HTTP.PublishTimeout <= 0 ||
+		c.Kafka.DeliveryTimeout <= 0 ||
+		c.Vault.RequestTimeout <= 0 ||
+		c.TenantRateLimit.DialTimeout <= 0 ||
+		c.EvidenceStorage.RequestTimeout <= 0 {
 		return errors.New("all configured timeouts must be positive")
 	}
 
-	if c.Vault.SkipTLSVerify && c.Environment != "development" {
-		return errors.New("vault.skip_tls_verify is permitted only in development")
+	// Kafka brokers.
+	if len(c.Kafka.Brokers) == 0 {
+		return errors.New("at least one Kafka broker is required")
 	}
+
+	for i, broker := range c.Kafka.Brokers {
+		if broker == "" || broker != strings.TrimSpace(broker) {
+			return fmt.Errorf(
+				"kafka.brokers[%d] must be a valid host:port address without surrounding whitespace",
+				i,
+			)
+		}
+
+		if err := validateHostPort(broker, false); err != nil {
+			return fmt.Errorf(
+				"kafka.brokers[%d] must be a valid host:port address: %w",
+				i,
+				err,
+			)
+		}
+	}
+
+	if !validKafkaTopicName(c.Kafka.Topic) {
+		return errors.New(
+			"kafka.topic must be a valid Kafka topic name (1-249 characters; letters, digits, '.', '_' and '-' only; '.' and '..' are forbidden)",
+		)
+	}
+
+	// Kafka authentication.
+	switch c.Kafka.SASLMechanism {
+	case "", "PLAIN", "SCRAM-SHA-256", "SCRAM-SHA-512":
+	default:
+		return fmt.Errorf(
+			"unsupported Kafka SASL mechanism %q",
+			c.Kafka.SASLMechanism,
+		)
+	}
+
+	if c.Kafka.SASLMechanism == "PLAIN" && !c.Kafka.TLS {
+		return errors.New("Kafka SASL PLAIN requires kafka.tls=true")
+	}
+
+	if c.Environment != "development" && !c.Kafka.TLS {
+		return errors.New("kafka.tls must be enabled outside development")
+	}
+
+	// Vault.
+	if c.Vault.SkipTLSVerify && c.Environment != "development" {
+		return errors.New(
+			"vault.skip_tls_verify is permitted only in development",
+		)
+	}
+
 	if c.Vault.Enabled {
-		if strings.TrimSpace(c.Vault.Address) == "" || strings.TrimSpace(c.Vault.KVV2Path) == "" {
-			return errors.New("vault.address and vault.kv_v2_path are required when Vault is enabled")
+		if err := validateAbsoluteServiceURL(
+			c.Vault.Address,
+			"vault.address",
+		); err != nil {
+			return err
 		}
-		if strings.HasPrefix(c.Vault.KVV2Path, "secret/") || strings.Contains(c.Vault.KVV2Path, "/data/") {
-			return errors.New("vault.kv_v2_path must be relative to the KV v2 mount (for example, observa/ingestion), not include secret/data/")
+
+		vaultURL, _ := url.Parse(c.Vault.Address)
+
+		if c.Environment != "development" &&
+			vaultURL.Scheme != "https" {
+			return errors.New("vault.address must use HTTPS outside development")
 		}
+
+		if !validKVV2Path(c.Vault.KVV2Path) {
+			return errors.New(
+				"vault.kv_v2_path must be a clean relative path to the KV v2 mount (for example, observa/ingestion)",
+			)
+		}
+
+		if !validEnvironmentVariableName(c.Vault.TokenEnv) {
+			return errors.New(
+				"vault.token_env must be a valid environment variable name",
+			)
+		}
+
 		if c.Kafka.SASLMechanism == "" {
-			return errors.New("Vault is used to load Kafka SASL credentials; configure kafka.sasl_mechanism or disable Vault")
+			return errors.New(
+				"Vault is used to load Kafka SASL credentials; configure kafka.sasl_mechanism or disable Vault",
+			)
 		}
-		if strings.TrimSpace(c.Kafka.UsernameSecretKey) == "" || strings.TrimSpace(c.Kafka.PasswordSecretKey) == "" {
-			return errors.New("Kafka username_secret_key and password_secret_key are required when Vault is enabled")
+
+		if strings.TrimSpace(c.Kafka.UsernameSecretKey) == "" ||
+			strings.TrimSpace(c.Kafka.PasswordSecretKey) == "" {
+			return errors.New(
+				"Kafka username_secret_key and password_secret_key are required when Vault is enabled",
+			)
 		}
 	}
 
 	if c.Kafka.SASLMechanism != "" && !c.Vault.Enabled {
-		return errors.New("Kafka SASL is configured but Vault is disabled; credentials must be loaded from Vault")
+		return errors.New(
+			"Kafka SASL is configured but Vault is disabled; credentials must be loaded from Vault",
+		)
 	}
-	if strings.TrimSpace(c.TenantRateLimit.RedisAddress) == "" {
-		return errors.New("tenant_rate_limit.redis_address is required")
+
+	// Redis tenant rate limiting.
+	if err := validateHostPort(
+		c.TenantRateLimit.RedisAddress,
+		false,
+	); err != nil {
+		return fmt.Errorf(
+			"tenant_rate_limit.redis_address must be a valid host:port address: %w",
+			err,
+		)
 	}
+
 	if c.TenantRateLimit.RedisDB < 0 {
 		return errors.New("tenant_rate_limit.redis_db must not be negative")
 	}
-	if c.TenantRateLimit.Requests < 1 || c.TenantRateLimit.Window <= 0 {
+
+	if c.TenantRateLimit.Requests < 1 ||
+		c.TenantRateLimit.Window <= 0 {
 		return errors.New(
 			"tenant_rate_limit.requests and tenant_rate_limit.window must be positive",
 		)
 	}
+
 	if c.TenantRateLimit.Window.Milliseconds() < 1 {
-		return errors.New("tenant_rate_limit.window must be at least 1ms")
+		return errors.New(
+			"tenant_rate_limit.window must be at least 1ms",
+		)
 	}
 
-	if c.EvidenceStorage.Enabled {
-		endpoint, err := url.Parse(strings.TrimSpace(c.EvidenceStorage.Endpoint))
-		if err != nil || endpoint == nil || (endpoint.Scheme != "http" && endpoint.Scheme != "https") || endpoint.Host == "" {
-			return errors.New("evidence_storage.endpoint must be an absolute http(s) URL")
-		}
-		if c.Environment != "development" && endpoint.Scheme != "https" {
-			return errors.New("evidence_storage.endpoint must use HTTPS outside development")
-		}
-		if strings.TrimSpace(c.EvidenceStorage.Region) == "" || strings.TrimSpace(c.EvidenceStorage.Bucket) == "" || strings.TrimSpace(c.EvidenceStorage.AccessKeyEnv) == "" || strings.TrimSpace(c.EvidenceStorage.SecretKeyEnv) == "" {
-			return errors.New("evidence_storage region, bucket, access_key_env, and secret_key_env are required when enabled")
-		}
+	if !validEnvironmentVariableName(c.TenantRateLimit.RedisUsernameEnv) ||
+		!validEnvironmentVariableName(c.TenantRateLimit.RedisPasswordEnv) {
+		return errors.New(
+			"tenant_rate_limit Redis credential references must be a valid environment variable name",
+		)
 	}
 
-	switch c.Kafka.SASLMechanism {
-	case "", "PLAIN", "SCRAM-SHA-256", "SCRAM-SHA-512":
-	default:
-		return fmt.Errorf("unsupported Kafka SASL mechanism %q", c.Kafka.SASLMechanism)
+	if c.Environment != "development" &&
+		!c.TenantRateLimit.RedisTLS {
+		return errors.New(
+			"tenant_rate_limit.redis_tls must be enabled outside development",
+		)
 	}
+
+	// Evidence storage is mandatory for ingestion.
+	if !c.EvidenceStorage.Enabled {
+		return errors.New("evidence_storage.enabled must be true")
+	}
+
+	if err := validateAbsoluteServiceURL(
+		c.EvidenceStorage.Endpoint,
+		"evidence_storage.endpoint",
+	); err != nil {
+		return err
+	}
+
+	evidenceURL, _ := url.Parse(c.EvidenceStorage.Endpoint)
+
+	if evidenceURL.User != nil ||
+		evidenceURL.RawQuery != "" ||
+		evidenceURL.Fragment != "" {
+		return errors.New(
+			"evidence_storage.endpoint must not contain user information, query parameters, or a fragment",
+		)
+	}
+
+	if c.Environment != "development" &&
+		evidenceURL.Scheme != "https" {
+		return errors.New(
+			"evidence_storage.endpoint must use HTTPS outside development",
+		)
+	}
+
+	if strings.TrimSpace(c.EvidenceStorage.Region) == "" ||
+		strings.TrimSpace(c.EvidenceStorage.Bucket) == "" ||
+		!validEnvironmentVariableName(c.EvidenceStorage.AccessKeyEnv) ||
+		!validEnvironmentVariableName(c.EvidenceStorage.SecretKeyEnv) {
+		return errors.New(
+			"evidence_storage region, bucket, access_key_env, and secret_key_env are required; credential references must be valid environment variable names",
+		)
+	}
+
+	// Logger.
 	switch strings.ToLower(strings.TrimSpace(c.Logger.Level)) {
 	case "debug", "info", "warn", "error":
 	default:
-		return fmt.Errorf("logger.level must be one of debug, info, warn, error")
+		return errors.New("logger.level must be one of debug, info, warn, error")
 	}
+
 	switch strings.ToLower(strings.TrimSpace(c.Logger.Format)) {
 	case "json", "text":
 	default:
-		return fmt.Errorf("logger.format must be json or text")
+		return errors.New("logger.format must be json or text")
 	}
+
+	return nil
+}
+
+func validateHostPort(address string, allowEmptyHost bool) error {
+	if address == "" || address != strings.TrimSpace(address) {
+		return errors.New("address is empty or contains surrounding whitespace")
+	}
+
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return err
+	}
+
+	if host == "" && !allowEmptyHost {
+		return errors.New("host is required")
+	}
+
+	if strings.ContainsAny(host, " \t\r\n") {
+		return errors.New("host contains whitespace")
+	}
+
+	if port == "" {
+		return errors.New("port is required")
+	}
+
+	portNumber, err := strconv.Atoi(port)
+	if err != nil || portNumber < 1 || portNumber > 65535 {
+		return errors.New("port must be a number between 1 and 65535")
+	}
+
+	return nil
+}
+
+func validKafkaTopicName(topic string) bool {
+	if topic == "" ||
+		topic != strings.TrimSpace(topic) ||
+		len(topic) > 249 ||
+		topic == "." ||
+		topic == ".." {
+		return false
+	}
+
+	for _, r := range topic {
+		if (r >= 'a' && r <= 'z') ||
+			(r >= 'A' && r <= 'Z') ||
+			(r >= '0' && r <= '9') ||
+			r == '.' ||
+			r == '_' ||
+			r == '-' {
+			continue
+		}
+
+		return false
+	}
+
+	return true
+}
+
+func validEnvironmentVariableName(name string) bool {
+	if name == "" || name != strings.TrimSpace(name) {
+		return false
+	}
+
+	for i, r := range name {
+		if i == 0 {
+			if !((r >= 'A' && r <= 'Z') ||
+				(r >= 'a' && r <= 'z') ||
+				r == '_') {
+				return false
+			}
+			continue
+		}
+
+		if !((r >= 'A' && r <= 'Z') ||
+			(r >= 'a' && r <= 'z') ||
+			(r >= '0' && r <= '9') ||
+			r == '_') {
+			return false
+		}
+	}
+
+	return true
+}
+
+func validKVV2Path(path string) bool {
+	if path == "" ||
+		path != strings.TrimSpace(path) ||
+		strings.HasPrefix(path, "/") ||
+		strings.HasSuffix(path, "/") ||
+		strings.Contains(path, "\\") ||
+		strings.Contains(path, "//") {
+		return false
+	}
+
+	if strings.HasPrefix(path, "secret/") ||
+		strings.Contains(path, "/data/") {
+		return false
+	}
+
+	for _, segment := range strings.Split(path, "/") {
+		if segment == "" || segment == "." || segment == ".." {
+			return false
+		}
+	}
+
+	return true
+}
+
+func validateAbsoluteServiceURL(raw, field string) error {
+	if raw == "" || raw != strings.TrimSpace(raw) {
+		return fmt.Errorf(
+			"%s must be an absolute http(s) URL",
+			field,
+		)
+	}
+
+	parsed, err := url.Parse(raw)
+
+	if err != nil ||
+		parsed == nil ||
+		(parsed.Scheme != "http" && parsed.Scheme != "https") ||
+		parsed.Host == "" ||
+		parsed.Hostname() == "" ||
+		parsed.User != nil ||
+		parsed.Opaque != "" ||
+		parsed.RawQuery != "" ||
+		parsed.Fragment != "" {
+		return fmt.Errorf(
+			"%s must be an absolute http(s) URL without credentials, query parameters, or a fragment",
+			field,
+		)
+	}
+
+	if port := parsed.Port(); port != "" {
+		portNumber, portErr := strconv.Atoi(port)
+
+		if portErr != nil ||
+			portNumber < 1 ||
+			portNumber > 65535 {
+			return fmt.Errorf(
+				"%s must contain a valid port between 1 and 65535",
+				field,
+			)
+		}
+	}
+
 	return nil
 }
 

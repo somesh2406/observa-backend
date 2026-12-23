@@ -6,6 +6,8 @@ pipeline {
         timestamps()
         disableConcurrentBuilds()
         timeout(time: 45, unit: 'MINUTES')
+        skipDefaultCheckout(true)
+
         buildDiscarder(
             logRotator(
                 numToKeepStr: '20',
@@ -18,8 +20,6 @@ pipeline {
         COMPOSE_FILE = 'deploy/server/docker-compose.yml'
         ENV_CREDENTIAL_ID = 'observa-development-env'
         GO_VERSION = '1.27.3'
-        OBSERVA_GATEWAY_TLS_CERT_FILE=/home/sparrow/ssl/nimblelos_combined.pem
-        OBSERVA_GATEWAY_TLS_KEY_FILE=/home/sparrow/ssl/nimblelos.key.pem
     }
 
     stages {
@@ -267,20 +267,22 @@ pipeline {
         }
 
         failure {
-            echo 'Observa pipeline failed.'
+            echo 'Observa pipeline failed. Collecting deployment diagnostics.'
 
-            withCredentials([
-                file(
-                    credentialsId: 'observa-development-env',
-                    variable: 'OBSERVA_ENV_FILE'
-                )
-            ]) {
-                sh '''
-                    docker compose \
-                        --env-file "$OBSERVA_ENV_FILE" \
-                        -f "$COMPOSE_FILE" \
-                        ps -a || true
-                '''
+            node {
+                withCredentials([
+                    file(
+                        credentialsId: 'observa-development-env',
+                        variable: 'OBSERVA_ENV_FILE'
+                    )
+                ]) {
+                    sh '''
+                        docker compose \
+                            --env-file "$OBSERVA_ENV_FILE" \
+                            -f "$COMPOSE_FILE" \
+                            ps -a || true
+                    '''
+                }
             }
         }
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kerr"
@@ -546,5 +547,95 @@ func TestEnsureTopicPartitions(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// fakeTopicConfigReader serves a sequence of DescribeConfigs answers, repeating
+// the last one, to mimic a broker that has not yet applied a config change.
+type fakeTopicConfigReader struct {
+	responses []map[string]string
+	calls     int
+}
+
+func (f *fakeTopicConfigReader) DescribeTopicConfigs(
+	_ context.Context,
+	topics ...string,
+) (kadm.ResourceConfigs, error) {
+	index := f.calls
+	if index >= len(f.responses) {
+		index = len(f.responses) - 1
+	}
+	f.calls++
+
+	configs := make([]kadm.Config, 0, len(f.responses[index]))
+	for key, value := range f.responses[index] {
+		configs = append(configs, kadm.Config{
+			Key:   key,
+			Value: kadm.StringPtr(value),
+		})
+	}
+
+	return kadm.ResourceConfigs{{Name: topics[0], Configs: configs}}, nil
+}
+
+func TestVerifyConfigsWaitsForPropagation(t *testing.T) {
+	desired := testDesiredTopic()
+	desired.Configs["retention.bytes"] = "107374182400"
+
+	stale := make(map[string]string, len(desired.Configs))
+	for key, value := range desired.Configs {
+		stale[key] = value
+	}
+	stale["retention.bytes"] = "53687091200"
+
+	reader := &fakeTopicConfigReader{
+		responses: []map[string]string{stale, stale, desired.Configs},
+	}
+	provisioner := &Provisioner{configReader: reader}
+
+	if err := provisioner.verifyConfigs(context.Background(), desired); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if reader.calls != 3 {
+		t.Fatalf("describe calls = %d, want 3", reader.calls)
+	}
+}
+
+func TestVerifyConfigsReportsPersistentDrift(t *testing.T) {
+	desired := testDesiredTopic()
+	desired.Configs["retention.bytes"] = "107374182400"
+
+	drifted := make(map[string]string, len(desired.Configs))
+	for key, value := range desired.Configs {
+		drifted[key] = value
+	}
+	drifted["retention.bytes"] = "1"
+
+	provisioner := &Provisioner{
+		configReader: &fakeTopicConfigReader{
+			responses: []map[string]string{drifted},
+		},
+	}
+
+	// The parent deadline ends the wait early; the drift must still surface
+	// as a context error rather than a false success.
+	ctx, cancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
+	defer cancel()
+
+	if err := provisioner.verifyConfigs(ctx, desired); err == nil {
+		t.Fatal("expected error for configuration that never converges")
+	}
+}
+
+func TestConfigDrift(t *testing.T) {
+	desired := testDesiredTopic()
+
+	if err := configDrift(desired, desired.Configs); err != nil {
+		t.Fatalf("unexpected drift: %v", err)
+	}
+
+	if err := configDrift(desired, map[string]string{}); err == nil {
+		t.Fatal("expected error for missing configuration")
 	}
 }

@@ -15,8 +15,12 @@ import (
 
 const (
 	metadataWaitTimeout = 30 * time.Second
-	initialRetryDelay   = 250 * time.Millisecond
-	maxRetryDelay       = 2 * time.Second
+	// Topic configuration changes are applied by the Kafka controller and
+	// reach the broker answering DescribeConfigs asynchronously, so a read
+	// made right after a successful alter can still return the old value.
+	configWaitTimeout = 30 * time.Second
+	initialRetryDelay = 250 * time.Millisecond
+	maxRetryDelay     = 2 * time.Second
 )
 
 type topicPartitionAdmin interface {
@@ -24,9 +28,14 @@ type topicPartitionAdmin interface {
 	UpdatePartitions(ctx context.Context, set int, topics ...string) (kadm.CreatePartitionsResponses, error)
 }
 
+type topicConfigReader interface {
+	DescribeTopicConfigs(ctx context.Context, topics ...string) (kadm.ResourceConfigs, error)
+}
+
 type Provisioner struct {
 	admin          *kadm.Client
 	partitionAdmin topicPartitionAdmin
+	configReader   topicConfigReader
 }
 
 func NewProvisioner(client *kgo.Client) *Provisioner {
@@ -38,6 +47,7 @@ func NewProvisioner(client *kgo.Client) *Provisioner {
 	return &Provisioner{
 		admin:          admin,
 		partitionAdmin: admin,
+		configReader:   admin,
 	}
 }
 
@@ -599,15 +609,57 @@ func (p *Provisioner) reconcileConfigs(
 	return nil
 }
 
+// verifyConfigs waits until Kafka reports every desired configuration value.
+// A mismatch is retried until configWaitTimeout because configuration updates
+// propagate asynchronously from the controller to the brokers; only a value
+// that is still wrong after the wait is reported as drift.
 func (p *Provisioner) verifyConfigs(
 	ctx context.Context,
 	desired DesiredTopic,
 ) error {
-	actual, err := p.readConfigs(ctx, desired.Name)
-	if err != nil {
-		return err
-	}
+	waitCtx, cancel := context.WithTimeout(ctx, configWaitTimeout)
+	defer cancel()
 
+	delay := initialRetryDelay
+	var lastErr error
+
+	for {
+		actual, err := p.readConfigs(waitCtx, desired.Name)
+		if err == nil {
+			lastErr = configDrift(desired, actual)
+			if lastErr == nil {
+				return nil
+			}
+		} else {
+			if waitCtx.Err() == nil && !isRetryable(err) {
+				return err
+			}
+			lastErr = err
+		}
+
+		if err := sleepContext(waitCtx, delay); err != nil {
+			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+				return fmt.Errorf(
+					"topic %s configuration did not converge within %s: %w",
+					desired.Name,
+					configWaitTimeout,
+					lastErr,
+				)
+			}
+
+			return err
+		}
+
+		delay *= 2
+		if delay > maxRetryDelay {
+			delay = maxRetryDelay
+		}
+	}
+}
+
+// configDrift returns the first desired configuration that Kafka does not
+// report with the desired value, or nil when everything matches.
+func configDrift(desired DesiredTopic, actual map[string]string) error {
 	keys := make([]string, 0, len(desired.Configs))
 	for key := range desired.Configs {
 		keys = append(keys, key)
@@ -644,7 +696,11 @@ func (p *Provisioner) readConfigs(
 	ctx context.Context,
 	topic string,
 ) (map[string]string, error) {
-	resources, err := p.admin.DescribeTopicConfigs(ctx, topic)
+	if p.configReader == nil {
+		return nil, errors.New("Kafka topic configuration reader is not initialized")
+	}
+
+	resources, err := p.configReader.DescribeTopicConfigs(ctx, topic)
 	if err != nil {
 		return nil, fmt.Errorf(
 			"describe configurations for %s: %w",

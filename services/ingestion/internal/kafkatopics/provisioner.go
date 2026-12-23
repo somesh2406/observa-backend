@@ -19,8 +19,14 @@ const (
 	maxRetryDelay       = 2 * time.Second
 )
 
+type topicPartitionAdmin interface {
+	ListTopics(ctx context.Context, topics ...string) (kadm.TopicDetails, error)
+	UpdatePartitions(ctx context.Context, set int, topics ...string) (kadm.CreatePartitionsResponses, error)
+}
+
 type Provisioner struct {
-	admin *kadm.Client
+	admin          *kadm.Client
+	partitionAdmin topicPartitionAdmin
 }
 
 func NewProvisioner(client *kgo.Client) *Provisioner {
@@ -28,8 +34,10 @@ func NewProvisioner(client *kgo.Client) *Provisioner {
 		return &Provisioner{}
 	}
 
+	admin := kadm.NewClient(client)
 	return &Provisioner{
-		admin: kadm.NewClient(client),
+		admin:          admin,
+		partitionAdmin: admin,
 	}
 }
 
@@ -212,9 +220,17 @@ func (p *Provisioner) reconcileTopic(
 		}
 	} else {
 		fmt.Printf(
-			"topic exists; verifying topic=%s\n",
+			"topic exists; checking partition configuration topic=%s\n",
 			desired.Name,
 		)
+
+		if err := p.ensureTopicPartitions(
+			ctx,
+			desired,
+			topics[desired.Name],
+		); err != nil {
+			return err
+		}
 	}
 
 	// Creation acknowledgement is not equivalent to readiness.
@@ -274,11 +290,28 @@ func (p *Provisioner) createTopic(
 		}
 
 		fmt.Printf(
-			"topic created concurrently; verifying topic=%s\n",
+			"topic created concurrently; reconciling topic=%s\n",
 			desired.Name,
 		)
 
-		return nil
+		existing, listErr := p.partitionAdmin.ListTopics(ctx, desired.Name)
+		if listErr != nil {
+			return fmt.Errorf(
+				"list concurrently created topic %s: %w",
+				desired.Name,
+				listErr,
+			)
+		}
+
+		detail, found := existing[desired.Name]
+		if !found {
+			return fmt.Errorf(
+				"topic %s already exists but was not returned by Kafka metadata",
+				desired.Name,
+			)
+		}
+
+		return p.ensureTopicPartitions(ctx, desired, detail)
 	}
 
 	fmt.Printf(
@@ -699,4 +732,174 @@ func isRetryable(err error) bool {
 
 	// Transport and temporary request failures can recover.
 	return true
+}
+
+func (p *Provisioner) ensureTopicPartitions(
+	ctx context.Context,
+	desired DesiredTopic,
+	existing kadm.TopicDetail,
+) error {
+	if p == nil || p.partitionAdmin == nil {
+		return errors.New("Kafka topic partition admin is not initialized")
+	}
+	if ctx == nil {
+		return errors.New("context cannot be nil")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
+	current, err := validateExistingTopicForExpansion(existing, desired)
+	if err != nil {
+		return err
+	}
+
+	target := int(desired.Partitions)
+	if current == target {
+		return nil
+	}
+
+	responses, requestErr := p.partitionAdmin.UpdatePartitions(
+		ctx,
+		target,
+		desired.Name,
+	)
+	if requestErr != nil {
+		return p.resolvePartitionUpdateFailure(
+			ctx,
+			desired,
+			requestErr,
+		)
+	}
+
+	response, exists := responses[desired.Name]
+	if !exists {
+		return p.resolvePartitionUpdateFailure(
+			ctx,
+			desired,
+			fmt.Errorf("Kafka returned no partition expansion response for %s", desired.Name),
+		)
+	}
+	if response.Err != nil {
+		return p.resolvePartitionUpdateFailure(
+			ctx,
+			desired,
+			fmt.Errorf("Kafka rejected partition expansion: %w", response.Err),
+		)
+	}
+
+	fmt.Printf(
+		"requested topic partition expansion topic=%s previous=%d desired=%d\n",
+		desired.Name,
+		current,
+		target,
+	)
+	return nil
+}
+
+// validateExistingTopicForExpansion checks the irreversible operation's
+// preconditions before asking Kafka to add partitions. In particular, Kafka's
+// partition-count API does not change replication assignments for existing
+// partitions, so an RF mismatch must be rejected before expansion.
+func validateExistingTopicForExpansion(
+	existing kadm.TopicDetail,
+	desired DesiredTopic,
+) (int, error) {
+	if existing.Err != nil {
+		return 0, fmt.Errorf("read existing topic metadata: %w", existing.Err)
+	}
+
+	current := len(existing.Partitions)
+	target := int(desired.Partitions)
+	if current == 0 {
+		return 0, errors.New("existing topic metadata contains no partitions")
+	}
+	if current > target {
+		return 0, fmt.Errorf(
+			"partition drift: desired=%d actual=%d; Kafka partitions cannot be reduced automatically",
+			target,
+			current,
+		)
+	}
+
+	for partitionID := 0; partitionID < current; partitionID++ {
+		partition, found := existing.Partitions[int32(partitionID)]
+		if !found {
+			return 0, fmt.Errorf(
+				"existing topic metadata is incomplete: partition %d is missing",
+				partitionID,
+			)
+		}
+		if partition.Err != nil {
+			return 0, fmt.Errorf(
+				"read existing partition %d metadata: %w",
+				partitionID,
+				partition.Err,
+			)
+		}
+		if len(partition.Replicas) != int(desired.ReplicationFactor) {
+			return 0, fmt.Errorf(
+				"partition %d replica drift: desired=%d actual=%d; refusing partition expansion",
+				partitionID,
+				desired.ReplicationFactor,
+				len(partition.Replicas),
+			)
+		}
+	}
+
+	return current, nil
+}
+
+// resolvePartitionUpdateFailure handles ambiguous outcomes: Kafka may have
+// applied the update even when the client did not receive a successful reply.
+func (p *Provisioner) resolvePartitionUpdateFailure(
+	ctx context.Context,
+	desired DesiredTopic,
+	cause error,
+) error {
+	latest, err := p.partitionAdmin.ListTopics(ctx, desired.Name)
+	if err != nil {
+		return fmt.Errorf(
+			"partition expansion for %s failed: %v; rechecking topic state failed: %w",
+			desired.Name,
+			cause,
+			err,
+		)
+	}
+
+	detail, found := latest[desired.Name]
+	if !found {
+		return fmt.Errorf(
+			"partition expansion for %s failed: %w; topic was absent during state verification",
+			desired.Name,
+			cause,
+		)
+	}
+
+	current, stateErr := validateExistingTopicForExpansion(detail, desired)
+	if stateErr != nil {
+		return fmt.Errorf(
+			"partition expansion for %s failed: %v; observed topic state is invalid: %w",
+			desired.Name,
+			cause,
+			stateErr,
+		)
+	}
+
+	if current == int(desired.Partitions) {
+		fmt.Printf(
+			"topic partition expansion confirmed after ambiguous response topic=%s partitions=%d\n",
+			desired.Name,
+			current,
+		)
+		return nil
+	}
+
+	return fmt.Errorf(
+		"partition expansion for %s to %d was not confirmed; observed=%d: %w",
+		desired.Name,
+		desired.Partitions,
+		current,
+		cause,
+	)
 }

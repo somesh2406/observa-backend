@@ -1,6 +1,8 @@
 package kafkatopics
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -43,9 +45,7 @@ func TestValidateTopicReadiness(t *testing.T) {
 		{
 			name: "healthy topic",
 			detail: kadm.TopicDetail{
-				Partitions: kadm.PartitionDetails{
-					0: healthyPartition(),
-				},
+				Partitions: kadm.PartitionDetails{0: healthyPartition()},
 			},
 			wantReady: true,
 		},
@@ -54,70 +54,55 @@ func TestValidateTopicReadiness(t *testing.T) {
 			detail: kadm.TopicDetail{
 				Partitions: kadm.PartitionDetails{},
 			},
-			wantReady: false,
 		},
 		{
 			name: "missing leader",
 			detail: kadm.TopicDetail{
-				Partitions: kadm.PartitionDetails{
-					0: func() kadm.PartitionDetail {
-						p := healthyPartition()
-						p.Leader = -1
-						return p
-					}(),
-				},
+				Partitions: kadm.PartitionDetails{0: func() kadm.PartitionDetail {
+					p := healthyPartition()
+					p.Leader = -1
+					return p
+				}()},
 			},
-			wantReady: false,
 		},
 		{
 			name: "insufficient ISR",
 			detail: kadm.TopicDetail{
-				Partitions: kadm.PartitionDetails{
-					0: func() kadm.PartitionDetail {
-						p := healthyPartition()
-						p.ISR = nil
-						return p
-					}(),
-				},
+				Partitions: kadm.PartitionDetails{0: func() kadm.PartitionDetail {
+					p := healthyPartition()
+					p.ISR = nil
+					return p
+				}()},
 			},
-			wantReady: false,
 		},
 		{
 			name: "offline replica",
 			detail: kadm.TopicDetail{
-				Partitions: kadm.PartitionDetails{
-					0: func() kadm.PartitionDetail {
-						p := healthyPartition()
-						p.OfflineReplicas = []int32{2}
-						return p
-					}(),
-				},
+				Partitions: kadm.PartitionDetails{0: func() kadm.PartitionDetail {
+					p := healthyPartition()
+					p.OfflineReplicas = []int32{2}
+					return p
+				}()},
 			},
-			wantReady: false,
 		},
 		{
 			name: "leader not in ISR",
 			detail: kadm.TopicDetail{
-				Partitions: kadm.PartitionDetails{
-					0: func() kadm.PartitionDetail {
-						p := healthyPartition()
-						p.ISR = []int32{2}
-						return p
-					}(),
-				},
+				Partitions: kadm.PartitionDetails{0: func() kadm.PartitionDetail {
+					p := healthyPartition()
+					p.ISR = []int32{2}
+					return p
+				}()},
 			},
-			wantReady: false,
 		},
 		{
 			name: "wrong replication factor",
 			detail: kadm.TopicDetail{
-				Partitions: kadm.PartitionDetails{
-					0: func() kadm.PartitionDetail {
-						p := healthyPartition()
-						p.Replicas = []int32{1, 2}
-						return p
-					}(),
-				},
+				Partitions: kadm.PartitionDetails{0: func() kadm.PartitionDetail {
+					p := healthyPartition()
+					p.Replicas = []int32{1, 2}
+					return p
+				}()},
 			},
 			wantError: true,
 		},
@@ -125,22 +110,15 @@ func TestValidateTopicReadiness(t *testing.T) {
 			name: "transient partition metadata error",
 			detail: kadm.TopicDetail{
 				Partitions: kadm.PartitionDetails{
-					0: kadm.PartitionDetail{
-						Partition: 0,
-						Err:       kerr.LeaderNotAvailable,
-					},
+					0: {Partition: 0, Err: kerr.LeaderNotAvailable},
 				},
 			},
-			wantReady: false,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ready, reason, err := validateTopicReadiness(
-				tt.detail,
-				desired,
-			)
+			ready, reason, err := validateTopicReadiness(tt.detail, desired)
 
 			if tt.wantError && err == nil {
 				t.Fatal("expected error")
@@ -172,9 +150,7 @@ func TestValidateTopicReadinessRequiresMinISR(t *testing.T) {
 	partition.ISR = []int32{1}
 
 	detail := kadm.TopicDetail{
-		Partitions: kadm.PartitionDetails{
-			0: partition,
-		},
+		Partitions: kadm.PartitionDetails{0: partition},
 	}
 
 	ready, _, err := validateTopicReadiness(detail, desired)
@@ -198,9 +174,7 @@ func TestValidateTopicReadinessRejectsUnexpectedPartition(t *testing.T) {
 		},
 	}
 
-	_, _, err := validateTopicReadiness(detail, desired)
-
-	if err == nil {
+	if _, _, err := validateTopicReadiness(detail, desired); err == nil {
 		t.Fatal("expected partition drift error")
 	}
 }
@@ -266,6 +240,310 @@ func TestIsRetryable(t *testing.T) {
 					got,
 					tt.want,
 				)
+			}
+		})
+	}
+}
+
+// fakeTopicPartitionAdmin isolates partition reconciliation from a live broker.
+type fakeTopicPartitionAdmin struct {
+	details        kadm.TopicDetails
+	updateErr      error
+	responseErr    error
+	listErr        error
+	updateCalls    int
+	updateTarget   int
+	applyBeforeErr bool
+}
+
+func (f *fakeTopicPartitionAdmin) ListTopics(
+	_ context.Context,
+	topics ...string,
+) (kadm.TopicDetails, error) {
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+
+	result := make(kadm.TopicDetails)
+
+	for _, topic := range topics {
+		if detail, ok := f.details[topic]; ok {
+			result[topic] = detail
+		}
+	}
+
+	return result, nil
+}
+
+func (f *fakeTopicPartitionAdmin) UpdatePartitions(
+	_ context.Context,
+	set int,
+	topics ...string,
+) (kadm.CreatePartitionsResponses, error) {
+	f.updateCalls++
+	f.updateTarget = set
+
+	shouldApply := f.applyBeforeErr ||
+		(f.updateErr == nil && f.responseErr == nil)
+
+	if shouldApply {
+		for _, topic := range topics {
+			detail := f.details[topic]
+
+			if detail.Partitions == nil {
+				detail.Partitions = make(kadm.PartitionDetails)
+			}
+
+			var template kadm.PartitionDetail
+
+			if len(detail.Partitions) > 0 {
+				template = detail.Partitions[0]
+			}
+
+			for id := len(detail.Partitions); id < set; id++ {
+				partition := template
+				partition.Topic = topic
+				partition.Partition = int32(id)
+				detail.Partitions[int32(id)] = partition
+			}
+
+			f.details[topic] = detail
+		}
+	}
+
+	if f.updateErr != nil {
+		return nil, f.updateErr
+	}
+
+	responses := make(
+		kadm.CreatePartitionsResponses,
+		len(topics),
+	)
+
+	for _, topic := range topics {
+		responses[topic] = kadm.CreatePartitionsResponse{
+			Topic: topic,
+			Err:   f.responseErr,
+		}
+	}
+
+	return responses, nil
+}
+
+func existingTopicDetail(
+	partitionCount int,
+	replicas []int32,
+) kadm.TopicDetail {
+	partitions := make(kadm.PartitionDetails, partitionCount)
+
+	for id := 0; id < partitionCount; id++ {
+		partitions[int32(id)] = kadm.PartitionDetail{
+			Topic:           "observa.events.v1",
+			Partition:       int32(id),
+			Leader:          replicas[0],
+			Replicas:        append([]int32(nil), replicas...),
+			ISR:             append([]int32(nil), replicas...),
+			OfflineReplicas: []int32{},
+		}
+	}
+
+	return kadm.TopicDetail{
+		Topic:      "observa.events.v1",
+		Partitions: partitions,
+	}
+}
+
+func TestValidateExistingTopicForExpansion(t *testing.T) {
+	desired := testDesiredTopic()
+	desired.Partitions = 3
+
+	tests := []struct {
+		name      string
+		detail    kadm.TopicDetail
+		wantCount int
+		wantError bool
+	}{
+		{
+			name:      "valid existing topic can expand",
+			detail:    existingTopicDetail(1, []int32{1}),
+			wantCount: 1,
+		},
+		{
+			name:      "already at desired count",
+			detail:    existingTopicDetail(3, []int32{1}),
+			wantCount: 3,
+		},
+		{
+			name:      "partition count cannot be reduced",
+			detail:    existingTopicDetail(4, []int32{1}),
+			wantError: true,
+		},
+		{
+			name:      "replication factor mismatch",
+			detail:    existingTopicDetail(1, []int32{1, 2}),
+			wantError: true,
+		},
+		{
+			name: "empty topic metadata",
+			detail: kadm.TopicDetail{
+				Topic:      desired.Name,
+				Partitions: kadm.PartitionDetails{},
+			},
+			wantError: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := validateExistingTopicForExpansion(
+				tt.detail,
+				desired,
+			)
+
+			if tt.wantError {
+				if err == nil {
+					t.Fatal("expected error")
+				}
+				return
+			}
+
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+
+			if got != tt.wantCount {
+				t.Fatalf(
+					"current partitions = %d, want %d",
+					got,
+					tt.wantCount,
+				)
+			}
+		})
+	}
+}
+
+func TestEnsureTopicPartitions(t *testing.T) {
+	desired := testDesiredTopic()
+	desired.Partitions = 3
+
+	tests := []struct {
+		name            string
+		initial         kadm.TopicDetail
+		admin           *fakeTopicPartitionAdmin
+		wantErr         bool
+		wantUpdateCalls int
+		wantFinalCount  int
+	}{
+		{
+			name:    "expands existing topic",
+			initial: existingTopicDetail(1, []int32{1}),
+			admin: &fakeTopicPartitionAdmin{
+				details: kadm.TopicDetails{
+					desired.Name: existingTopicDetail(1, []int32{1}),
+				},
+			},
+			wantUpdateCalls: 1,
+			wantFinalCount:  3,
+		},
+		{
+			name:    "does not update matching topic",
+			initial: existingTopicDetail(3, []int32{1}),
+			admin: &fakeTopicPartitionAdmin{
+				details: kadm.TopicDetails{
+					desired.Name: existingTopicDetail(3, []int32{1}),
+				},
+			},
+			wantFinalCount: 3,
+		},
+		{
+			name:    "rejects RF drift before update",
+			initial: existingTopicDetail(1, []int32{1, 2}),
+			admin: &fakeTopicPartitionAdmin{
+				details: kadm.TopicDetails{
+					desired.Name: existingTopicDetail(1, []int32{1, 2}),
+				},
+			},
+			wantErr: true,
+		},
+		{
+			name:    "confirms update applied despite transport error",
+			initial: existingTopicDetail(1, []int32{1}),
+			admin: &fakeTopicPartitionAdmin{
+				details: kadm.TopicDetails{
+					desired.Name: existingTopicDetail(1, []int32{1}),
+				},
+				updateErr:      errors.New("connection reset"),
+				applyBeforeErr: true,
+			},
+			wantUpdateCalls: 1,
+			wantFinalCount:  3,
+		},
+		{
+			name:    "returns error when update was not applied",
+			initial: existingTopicDetail(1, []int32{1}),
+			admin: &fakeTopicPartitionAdmin{
+				details: kadm.TopicDetails{
+					desired.Name: existingTopicDetail(1, []int32{1}),
+				},
+				updateErr: errors.New("connection reset"),
+			},
+			wantErr:         true,
+			wantUpdateCalls: 1,
+			wantFinalCount:  1,
+		},
+		{
+			name:    "confirms per-topic error if expansion completed concurrently",
+			initial: existingTopicDetail(1, []int32{1}),
+			admin: &fakeTopicPartitionAdmin{
+				details: kadm.TopicDetails{
+					desired.Name: existingTopicDetail(1, []int32{1}),
+				},
+				responseErr:    errors.New("partition update rejected"),
+				applyBeforeErr: true,
+			},
+			wantUpdateCalls: 1,
+			wantFinalCount:  3,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			provisioner := &Provisioner{
+				partitionAdmin: tt.admin,
+			}
+
+			err := provisioner.ensureTopicPartitions(
+				context.Background(),
+				desired,
+				tt.initial,
+			)
+
+			if tt.wantErr && err == nil {
+				t.Fatal("expected error")
+			}
+
+			if !tt.wantErr && err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+
+			if tt.admin.updateCalls != tt.wantUpdateCalls {
+				t.Fatalf(
+					"update calls = %d, want %d",
+					tt.admin.updateCalls,
+					tt.wantUpdateCalls,
+				)
+			}
+
+			if tt.wantFinalCount > 0 {
+				got := len(tt.admin.details[desired.Name].Partitions)
+
+				if got != tt.wantFinalCount {
+					t.Fatalf(
+						"final partition count = %d, want %d",
+						got,
+						tt.wantFinalCount,
+					)
+				}
 			}
 		})
 	}

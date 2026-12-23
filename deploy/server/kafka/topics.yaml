@@ -17,6 +17,6 @@ environments:
         retentionBytes: 107374182400
 
       - name: observa.events.dlq.v1
-        partitions: 3
+        partitions: 1
         retentionMs: 1209600000
         retentionBytes: 21474836480

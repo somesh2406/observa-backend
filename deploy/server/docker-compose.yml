@@ -156,6 +156,10 @@ services:
       OBSERVA_HTTP_ADDRESS: 0.0.0.0:8080
 
       OBSERVA_DEVELOPMENT_ALLOW_UNAUTHENTICATED: ${OBSERVA_DEVELOPMENT_ALLOW_UNAUTHENTICATED:-true}
+      # The container must listen on 0.0.0.0 so Envoy can reach it. That is safe
+      # here because the ingestion port is not published: it is reachable only
+      # on observa-net, through the gateway.
+      OBSERVA_DEVELOPMENT_ALLOW_NON_LOOPBACK_BIND: "true"
       OBSERVA_DEVELOPMENT_TENANT_ID: ${OBSERVA_DEVELOPMENT_TENANT_ID:?set OBSERVA_DEVELOPMENT_TENANT_ID}
       OBSERVA_DEVELOPMENT_SOURCE_ID: ${OBSERVA_DEVELOPMENT_SOURCE_ID:?set OBSERVA_DEVELOPMENT_SOURCE_ID}
 

@@ -51,7 +51,9 @@ static_resources:
                         envoy.filters.http.cors:
                           "@type": type.googleapis.com/envoy.extensions.filters.http.cors.v3.CorsPolicy
                           allow_origin_string_match:
-                            - exact: "${OBSERVA_CORS_ALLOWED_ORIGIN}"
+                            - safe_regex:
+                                google_re2: {}
+                                regex: "${OBSERVA_CORS_ALLOWED_ORIGIN_REGEX}"
                           allow_methods: "GET, POST, PUT, PATCH, DELETE, OPTIONS"
                           allow_headers: "authorization,content-type,x-request-id"
                           expose_headers: "x-request-id"
@@ -66,7 +68,7 @@ static_resources:
                         #     prefix: "/api/v1/"
                         #     headers:
                         #       - name: ":method"
-                        #         exact_match: OPTIONS
+                        #         string_match: { exact: OPTIONS }
                         #       - name: origin
                         #         present_match: true
                         #       - name: access-control-request-method
@@ -82,7 +84,13 @@ static_resources:
                         # service's development.tenant_id - never from the caller.
                         - match:
                             path_separated_prefix: "/api/v1/actors"
-                            headers: [{ name: ":method", string_match: { exact: GET } }]
+                            headers:
+                              [
+                                {
+                                  name: ":method",
+                                  string_match: { exact: GET },
+                                },
+                              ]
                           route:
                             cluster: query_service
                             timeout: 15s
@@ -98,7 +106,13 @@ static_resources:
                                   - remove: x-observa-tenant
                         - match:
                             path_separated_prefix: "/api/v1/sessions"
-                            headers: [{ name: ":method", string_match: { exact: GET } }]
+                            headers:
+                              [
+                                {
+                                  name: ":method",
+                                  string_match: { exact: GET },
+                                },
+                              ]
                           route:
                             cluster: query_service
                             timeout: 15s
@@ -114,7 +128,13 @@ static_resources:
                                   - remove: x-observa-tenant
                         - match:
                             path: "/api/v1/dashboard/overview"
-                            headers: [{ name: ":method", string_match: { exact: GET } }]
+                            headers:
+                              [
+                                {
+                                  name: ":method",
+                                  string_match: { exact: GET },
+                                },
+                              ]
                           route:
                             cluster: query_service
                             timeout: 15s
@@ -129,10 +149,14 @@ static_resources:
                                 request_mutations:
                                   - remove: x-observa-tenant
                         - match:
-                            {
-                              path: "/v1/events",
-                              headers: [{ name: ":method", exact_match: POST }],
-                            }
+                            path: "/v1/events"
+                            headers:
+                              [
+                                {
+                                  name: ":method",
+                                  string_match: { exact: POST },
+                                },
+                              ]
                           route:
                             cluster: ingestion
                             timeout: 15s
@@ -151,12 +175,9 @@ static_resources:
                         - match: { prefix: "/" }
                           direct_response: { status: 404 }
                 http_filters:
-                  # - name: envoy.filters.http.cors
-                  #   typed_config:
-                  #     "@type": type.googleapis.com/envoy.extensions.filters.http.cors.v3.Cors
-                  # Strips the caller-supplied tenant header on routes that opt in via
-                  # typed_per_filter_config (the query routes). It must stay before
-                  # jwt_authn so that only claim_to_headers can set them.
+                  - name: envoy.filters.http.cors
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.cors.v3.Cors
                   - name: envoy.filters.http.header_mutation
                     typed_config:
                       "@type": type.googleapis.com/envoy.extensions.filters.http.header_mutation.v3.HeaderMutation
@@ -191,7 +212,7 @@ static_resources:
                   - name: envoy.filters.http.rate_limit
                     typed_config:
                       "@type": type.googleapis.com/envoy.extensions.filters.http.ratelimit.v3.RateLimit
-                      domain: observa-ingestion
+                      domain: observa-edge
                       failure_mode_deny: true
                       # Deadline for the rate-limit RPC. The filter does not use
                       # grpc_service.timeout below; without this it defaults to
@@ -246,7 +267,11 @@ static_resources:
     - name: rate_limit_cluster
       type: STRICT_DNS
       connect_timeout: 1s
-      http2_protocol_options: {}
+      typed_extension_protocol_options:
+        envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
+          "@type": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions
+          explicit_http_config:
+            http2_protocol_options: {}
       lb_policy: ROUND_ROBIN
       load_assignment:
         cluster_name: rate_limit_cluster
@@ -282,6 +307,6 @@ static_resources:
     #               matcher:
     #                 exact: "${OBSERVA_JWKS_HOST}"
 admin:
-  access_log_path: /dev/null
+  access_log: []
   address:
     socket_address: { address: 127.0.0.1, port_value: 9901 }

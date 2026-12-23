@@ -1,1901 +1,287 @@
-{
-  "info": {
-    "_postman_id": "d59128b2-a7d6-5896-b222-5f194ac6f3a9",
-    "name": "Observa Query Service",
-    "description": "Actor and session investigation APIs and the dashboard overview of observa-query-service, called through the local Envoy gateway (https://127.0.0.1:8443, self-signed certificate: SSL verification is disabled per request).\n\nTenant: local development runs the query service with development.allow_unauthenticated=true and development.tenant_id=tenant-local-test (configs/observa-query-service.local.json). Every request is scoped to that tenant; no tenant header is needed, and a caller-supplied X-Observa-Tenant is removed by the gateway. No source header is needed: reads are authorized by tenant only.\n\nRun order: '00 Setup' ingests a sample journey and waits until it is queryable; the later folders use the saved actor_id/session_id. Use the 'Observa Local' environment.",
-    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
-  },
-  "item": [
-    {
-      "name": "00 Setup - ingest sample journey (ingestion API)",
-      "description": "Optional. Sends three events through the gateway's ingestion route so the query requests have data: an anonymous page view, a login, and a failed loan submission, all in one session. Each run uses a fresh actor_id/session_id. Local ingestion runs in development mode, so no tenant or source header is sent; it stores events under tenant-local-test, the same development tenant the query service uses.",
-      "item": [
-        {
-          "name": "Ingest page view (before login)",
-          "protocolProfileBehavior": {
-            "strictSSL": false
-          },
-          "request": {
-            "method": "POST",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/cloudevents+json"
-              }
-            ],
-            "url": {
-              "raw": "{{gateway_url}}/v1/events",
-              "host": [
-                "{{gateway_url}}"
-              ],
-              "path": [
-                "v1",
-                "events"
-              ]
-            },
-            "description": "Anonymous navigation event: session only, no user_id.",
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"specversion\": \"1.0\",\n  \"id\": \"{{$guid}}\",\n  \"source\": \"urn:observa:application:postman\",\n  \"type\": \"com.observa.user_action\",\n  \"time\": \"{{event_time}}\",\n  \"datacontenttype\": \"application/json\",\n  \"dataschema\": \"https://somesh2406.github.io/observa-event-contracts/schemas/event-data-v1.schema.json\",\n  \"data\": {\n    \"event_name\": \"page.view\",\n    \"context\": { \"session_id\": \"{{session_id}}\" },\n    \"attributes\": { \"path\": \"/login\", \"navigation\": \"initial\" }\n  }\n}"
-            }
-          },
-          "event": [
-            {
-              "listen": "prerequest",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "const run = Date.now();",
-                  "pm.environment.set(\"actor_id\", \"postman-user-\" + run);",
-                  "pm.environment.set(\"session_id\", \"postman-session-\" + run);",
-                  "pm.environment.set(\"wait_attempts\", 0);",
-                  "pm.environment.set(\"event_time\", new Date().toISOString());"
-                ]
-              }
-            },
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"status 202 accepted\", () => pm.response.to.have.status(202));",
-                  "pm.test(\"accepted\", () => pm.expect(pm.response.json().status).to.eql(\"accepted\"));"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Ingest login succeeded",
-          "protocolProfileBehavior": {
-            "strictSSL": false
-          },
-          "request": {
-            "method": "POST",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/cloudevents+json"
-              }
-            ],
-            "url": {
-              "raw": "{{gateway_url}}/v1/events",
-              "host": [
-                "{{gateway_url}}"
-              ],
-              "path": [
-                "v1",
-                "events"
-              ]
-            },
-            "description": "Business state event that identifies the actor.",
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"specversion\": \"1.0\",\n  \"id\": \"{{$guid}}\",\n  \"source\": \"urn:observa:application:postman\",\n  \"type\": \"com.observa.business_state\",\n  \"time\": \"{{event_time}}\",\n  \"datacontenttype\": \"application/json\",\n  \"dataschema\": \"https://somesh2406.github.io/observa-event-contracts/schemas/event-data-v1.schema.json\",\n  \"data\": {\n    \"event_name\": \"auth.login_succeeded\",\n    \"outcome\": \"succeeded\",\n    \"context\": { \"user_id\": \"{{actor_id}}\", \"session_id\": \"{{session_id}}\" }\n  }\n}"
-            }
-          },
-          "event": [
-            {
-              "listen": "prerequest",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.environment.set(\"event_time\", new Date().toISOString());"
-                ]
-              }
-            },
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"status 202 accepted\", () => pm.response.to.have.status(202));",
-                  "pm.test(\"accepted\", () => pm.expect(pm.response.json().status).to.eql(\"accepted\"));"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Ingest loan submit failed",
-          "protocolProfileBehavior": {
-            "strictSSL": false
-          },
-          "request": {
-            "method": "POST",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/cloudevents+json"
-              }
-            ],
-            "url": {
-              "raw": "{{gateway_url}}/v1/events",
-              "host": [
-                "{{gateway_url}}"
-              ],
-              "path": [
-                "v1",
-                "events"
-              ]
-            },
-            "description": "Failed business event with an application id and a data.error object.",
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"specversion\": \"1.0\",\n  \"id\": \"{{$guid}}\",\n  \"source\": \"urn:observa:application:postman\",\n  \"type\": \"com.observa.business_state\",\n  \"time\": \"{{event_time}}\",\n  \"datacontenttype\": \"application/json\",\n  \"dataschema\": \"https://somesh2406.github.io/observa-event-contracts/schemas/event-data-v1.schema.json\",\n  \"data\": {\n    \"event_name\": \"loan.submit\",\n    \"outcome\": \"failed\",\n    \"context\": { \"user_id\": \"{{actor_id}}\", \"session_id\": \"{{session_id}}\", \"business_application_id\": \"loanapp-postman\" },\n    \"attributes\": { \"screen\": \"loan_review\" },\n    \"error\": { \"code\": \"E42\", \"category\": \"credit_policy\", \"message\": \"declined\" }\n  }\n}"
-            }
-          },
-          "event": [
-            {
-              "listen": "prerequest",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.environment.set(\"event_time\", new Date().toISOString());"
-                ]
-              }
-            },
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"status 202 accepted\", () => pm.response.to.have.status(202));",
-                  "pm.test(\"accepted\", () => pm.expect(pm.response.json().status).to.eql(\"accepted\"));"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Wait until the journey is queryable",
-          "protocolProfileBehavior": {
-            "strictSSL": false
-          },
-          "request": {
-            "method": "GET",
-            "header": [],
-            "url": {
-              "raw": "{{gateway_url}}/api/v1/sessions/{{session_id}}/activities",
-              "host": [
-                "{{gateway_url}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "sessions",
-                "{{session_id}}",
-                "activities"
-              ]
-            },
-            "description": "Events reach ClickHouse asynchronously (Kafka -> processing consumer). This request repeats itself, every 2 seconds and up to 20 times, until all three events are visible."
-          },
-          "event": [
-            {
-              "listen": "prerequest",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "if (Number(pm.environment.get(\"wait_attempts\") || 0) > 0) { setTimeout(() => {}, 2000); }"
-                ]
-              }
-            },
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "const count = pm.response.code === 200 ? pm.response.json().data.length : 0;",
-                  "const attempts = Number(pm.environment.get(\"wait_attempts\") || 0) + 1;",
-                  "pm.environment.set(\"wait_attempts\", attempts);",
-                  "if (count < 3 && attempts < 20) {",
-                  "    pm.execution.setNextRequest(pm.info.requestName);",
-                  "} else {",
-                  "    pm.test(\"sample journey is queryable\", () => pm.expect(count).to.eql(3));",
-                  "}"
-                ]
-              }
-            }
-          ]
-        }
-      ]
-    },
-    {
-      "name": "01 Health",
-      "description": "Query service probes through the gateway. /health/query/* is rewritten by Envoy to the service's /health/*. No tenant is needed.",
-      "item": [
-        {
-          "name": "Liveness",
-          "protocolProfileBehavior": {
-            "strictSSL": false
-          },
-          "request": {
-            "method": "GET",
-            "header": [],
-            "url": {
-              "raw": "{{gateway_url}}/health/query/live",
-              "host": [
-                "{{gateway_url}}"
-              ],
-              "path": [
-                "health",
-                "query",
-                "live"
-              ]
-            },
-            "description": "Process is running. Never depends on ClickHouse."
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"status 200\", () => pm.response.to.have.status(200));",
-                  "pm.test(\"JSON response\", () => pm.response.to.be.json);",
-                  "pm.test(\"live\", () => pm.expect(pm.response.json().status).to.eql(\"live\"));"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Readiness",
-          "protocolProfileBehavior": {
-            "strictSSL": false
-          },
-          "request": {
-            "method": "GET",
-            "header": [],
-            "url": {
-              "raw": "{{gateway_url}}/health/query/ready",
-              "host": [
-                "{{gateway_url}}"
-              ],
-              "path": [
-                "health",
-                "query",
-                "ready"
-              ]
-            },
-            "description": "ClickHouse is reachable and observa.normalized_events is readable. 503 {\"status\":\"not_ready\"} otherwise."
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"status 200\", () => pm.response.to.have.status(200));",
-                  "pm.test(\"JSON response\", () => pm.response.to.be.json);",
-                  "pm.test(\"ready\", () => pm.expect(pm.response.json().status).to.eql(\"ready\"));"
-                ]
-              }
-            }
-          ]
-        }
-      ]
-    },
-    {
-      "name": "02 Actors",
-      "description": "Actor journey: who did what across sessions. An actor is a distinct user_id within the tenant.",
-      "item": [
-        {
-          "name": "List actors",
-          "protocolProfileBehavior": {
-            "strictSSL": false
-          },
-          "request": {
-            "method": "GET",
-            "header": [],
-            "url": {
-              "raw": "{{gateway_url}}/api/v1/actors?limit=50",
-              "host": [
-                "{{gateway_url}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "actors"
-              ],
-              "query": [
-                {
-                  "key": "limit",
-                  "value": "50",
-                  "description": "1-200, default 50"
-                },
-                {
-                  "key": "q",
-                  "value": "postman-user-",
-                  "description": "actor_id prefix",
-                  "disabled": true
-                },
-                {
-                  "key": "has_sessions",
-                  "value": "true",
-                  "description": "true|false",
-                  "disabled": true
-                },
-                {
-                  "key": "from",
-                  "value": "2026-01-01T00:00:00Z",
-                  "description": "RFC 3339, inclusive",
-                  "disabled": true
-                },
-                {
-                  "key": "to",
-                  "value": "2026-01-31T00:00:00Z",
-                  "description": "RFC 3339, exclusive",
-                  "disabled": true
-                },
-                {
-                  "key": "order",
-                  "value": "desc",
-                  "description": "desc (default) | asc, by last activity",
-                  "disabled": true
-                },
-                {
-                  "key": "cursor",
-                  "value": "",
-                  "description": "next_cursor of the previous page",
-                  "disabled": true
-                }
-              ]
-            },
-            "description": "Actors seen in the time window, most recently active first. Without from/to the window is the last 7 days (max 31 days); the applied window is returned in `window`."
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"status 200\", () => pm.response.to.have.status(200));",
-                  "pm.test(\"JSON response\", () => pm.response.to.be.json);",
-                  "",
-                  "const body = pm.response.json();",
-                  "pm.test(\"page envelope\", () => {",
-                  "    pm.expect(body).to.have.property(\"data\").that.is.an(\"array\");",
-                  "    pm.expect(body.pagination).to.include.keys(\"next_cursor\", \"has_more\", \"limit\");",
-                  "});",
-                  "",
-                  "pm.test(\"window echoed\", () => pm.expect(body.window).to.include.keys(\"from\", \"to\"));"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Search actors (prefix, with sessions)",
-          "protocolProfileBehavior": {
-            "strictSSL": false
-          },
-          "request": {
-            "method": "GET",
-            "header": [],
-            "url": {
-              "raw": "{{gateway_url}}/api/v1/actors?q={{actor_id}}&has_sessions=true&limit=10",
-              "host": [
-                "{{gateway_url}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "actors"
-              ],
-              "query": [
-                {
-                  "key": "q",
-                  "value": "{{actor_id}}"
-                },
-                {
-                  "key": "has_sessions",
-                  "value": "true"
-                },
-                {
-                  "key": "limit",
-                  "value": "10"
-                }
-              ]
-            },
-            "description": "Search by actor_id prefix and keep only actors with sessions."
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"status 200\", () => pm.response.to.have.status(200));",
-                  "pm.test(\"JSON response\", () => pm.response.to.be.json);",
-                  "",
-                  "const body = pm.response.json();",
-                  "pm.test(\"page envelope\", () => {",
-                  "    pm.expect(body).to.have.property(\"data\").that.is.an(\"array\");",
-                  "    pm.expect(body.pagination).to.include.keys(\"next_cursor\", \"has_more\", \"limit\");",
-                  "});",
-                  "",
-                  "pm.test(\"finds the sample actor\", () => pm.expect(body.data.map(a => a.actor_id)).to.include(pm.environment.get(\"actor_id\")));"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Get actor",
-          "protocolProfileBehavior": {
-            "strictSSL": false
-          },
-          "request": {
-            "method": "GET",
-            "header": [],
-            "url": {
-              "raw": "{{gateway_url}}/api/v1/actors/{{actor_id}}",
-              "host": [
-                "{{gateway_url}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "actors",
-                "{{actor_id}}"
-              ]
-            },
-            "description": "All-time actor profile: identity, activity summary, session summary, most recent activity and most recent session. most_recent_session is the session of the actor's latest session-bearing event; it is not necessarily active (check its status). It replaced current_session."
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"status 200\", () => pm.response.to.have.status(200));",
-                  "pm.test(\"JSON response\", () => pm.response.to.be.json);",
-                  "",
-                  "const body = pm.response.json();",
-                  "pm.test(\"scoped to the development tenant\", () => pm.expect(body.actor.tenant_id).to.eql(pm.environment.get(\"tenant_id\")));",
-                  "pm.test(\"sections present\", () => pm.expect(body).to.include.keys(\"actor\", \"activity_summary\", \"session_summary\", \"most_recent_activity\", \"most_recent_session\"));",
-                  "pm.test(\"one failure recorded\", () => pm.expect(body.activity_summary.failure_count).to.eql(1));",
-                  "pm.test(\"most recent session\", () => pm.expect(body.most_recent_session.session_id).to.eql(pm.environment.get(\"session_id\")));",
-                  "pm.test(\"most recent session carries a derived status\", () => pm.expect(body.most_recent_session.status).to.be.oneOf([\"active\", \"inactive\"]));",
-                  "pm.test(\"current_session is no longer returned\", () => pm.expect(body).to.not.have.property(\"current_session\"));"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Actor sessions",
-          "protocolProfileBehavior": {
-            "strictSSL": false
-          },
-          "request": {
-            "method": "GET",
-            "header": [],
-            "url": {
-              "raw": "{{gateway_url}}/api/v1/actors/{{actor_id}}/sessions?limit=50",
-              "host": [
-                "{{gateway_url}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "actors",
-                "{{actor_id}}",
-                "sessions"
-              ],
-              "query": [
-                {
-                  "key": "limit",
-                  "value": "50"
-                },
-                {
-                  "key": "status",
-                  "value": "active",
-                  "description": "active|inactive (30m inactivity)",
-                  "disabled": true
-                },
-                {
-                  "key": "sort",
-                  "value": "last_activity_at",
-                  "description": "last_activity_at (default) | started_at",
-                  "disabled": true
-                },
-                {
-                  "key": "source_application",
-                  "value": "urn:observa:application:postman",
-                  "description": "",
-                  "disabled": true
-                },
-                {
-                  "key": "q",
-                  "value": "postman-session-",
-                  "description": "session_id prefix",
-                  "disabled": true
-                }
-              ]
-            },
-            "description": "Sessions in which the actor appears, each summarized over all of its events (including events before login). No default time window."
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"status 200\", () => pm.response.to.have.status(200));",
-                  "pm.test(\"JSON response\", () => pm.response.to.be.json);",
-                  "",
-                  "const body = pm.response.json();",
-                  "pm.test(\"page envelope\", () => {",
-                  "    pm.expect(body).to.have.property(\"data\").that.is.an(\"array\");",
-                  "    pm.expect(body.pagination).to.include.keys(\"next_cursor\", \"has_more\", \"limit\");",
-                  "});",
-                  "",
-                  "pm.test(\"sample session listed\", () => pm.expect(body.data[0].session_id).to.eql(pm.environment.get(\"session_id\")));",
-                  "pm.test(\"session includes the anonymous event\", () => pm.expect(body.data[0].activity_count).to.eql(3));"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Actor activities",
-          "protocolProfileBehavior": {
-            "strictSSL": false
-          },
-          "request": {
-            "method": "GET",
-            "header": [],
-            "url": {
-              "raw": "{{gateway_url}}/api/v1/actors/{{actor_id}}/activities?limit=50",
-              "host": [
-                "{{gateway_url}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "actors",
-                "{{actor_id}}",
-                "activities"
-              ],
-              "query": [
-                {
-                  "key": "limit",
-                  "value": "50"
-                },
-                {
-                  "key": "session_id",
-                  "value": "{{session_id}}",
-                  "description": "",
-                  "disabled": true
-                },
-                {
-                  "key": "application_id",
-                  "value": "loanapp-postman",
-                  "description": "",
-                  "disabled": true
-                },
-                {
-                  "key": "category",
-                  "value": "business_state",
-                  "description": "user_action|business_state|technical_signal",
-                  "disabled": true
-                },
-                {
-                  "key": "outcome",
-                  "value": "failed",
-                  "description": "succeeded|failed|denied|cancelled|unknown",
-                  "disabled": true
-                },
-                {
-                  "key": "event_name",
-                  "value": "loan.submit",
-                  "description": "",
-                  "disabled": true
-                },
-                {
-                  "key": "order",
-                  "value": "asc",
-                  "description": "desc (default) | asc",
-                  "disabled": true
-                }
-              ]
-            },
-            "description": "The actor's events across sessions, newest first by default."
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"status 200\", () => pm.response.to.have.status(200));",
-                  "pm.test(\"JSON response\", () => pm.response.to.be.json);",
-                  "",
-                  "const body = pm.response.json();",
-                  "pm.test(\"page envelope\", () => {",
-                  "    pm.expect(body).to.have.property(\"data\").that.is.an(\"array\");",
-                  "    pm.expect(body.pagination).to.include.keys(\"next_cursor\", \"has_more\", \"limit\");",
-                  "});",
-                  "",
-                  "pm.test(\"newest first\", () => pm.expect(body.data[0].event_name).to.eql(\"loan.submit\"));"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Actor activities - failures only",
-          "protocolProfileBehavior": {
-            "strictSSL": false
-          },
-          "request": {
-            "method": "GET",
-            "header": [],
-            "url": {
-              "raw": "{{gateway_url}}/api/v1/actors/{{actor_id}}/activities?category=business_state&outcome=failed",
-              "host": [
-                "{{gateway_url}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "actors",
-                "{{actor_id}}",
-                "activities"
-              ],
-              "query": [
-                {
-                  "key": "category",
-                  "value": "business_state"
-                },
-                {
-                  "key": "outcome",
-                  "value": "failed"
-                }
-              ]
-            },
-            "description": "Filter by contract category and outcome."
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"status 200\", () => pm.response.to.have.status(200));",
-                  "pm.test(\"JSON response\", () => pm.response.to.be.json);",
-                  "",
-                  "const body = pm.response.json();",
-                  "pm.test(\"page envelope\", () => {",
-                  "    pm.expect(body).to.have.property(\"data\").that.is.an(\"array\");",
-                  "    pm.expect(body.pagination).to.include.keys(\"next_cursor\", \"has_more\", \"limit\");",
-                  "});",
-                  "",
-                  "pm.test(\"only the failed loan submission\", () => {",
-                  "    pm.expect(body.data).to.have.lengthOf(1);",
-                  "    pm.expect(body.data[0].error.code).to.eql(\"E42\");",
-                  "    pm.expect(body.data[0].application_id).to.eql(\"loanapp-postman\");",
-                  "});"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Actor activities - page 1",
-          "protocolProfileBehavior": {
-            "strictSSL": false
-          },
-          "request": {
-            "method": "GET",
-            "header": [],
-            "url": {
-              "raw": "{{gateway_url}}/api/v1/actors/{{actor_id}}/activities?limit=1",
-              "host": [
-                "{{gateway_url}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "actors",
-                "{{actor_id}}",
-                "activities"
-              ],
-              "query": [
-                {
-                  "key": "limit",
-                  "value": "1"
-                }
-              ]
-            },
-            "description": "Cursor pagination: limit=1 returns a next_cursor, saved for the next request."
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"status 200\", () => pm.response.to.have.status(200));",
-                  "pm.test(\"JSON response\", () => pm.response.to.be.json);",
-                  "",
-                  "const body = pm.response.json();",
-                  "pm.test(\"page envelope\", () => {",
-                  "    pm.expect(body).to.have.property(\"data\").that.is.an(\"array\");",
-                  "    pm.expect(body.pagination).to.include.keys(\"next_cursor\", \"has_more\", \"limit\");",
-                  "});",
-                  "",
-                  "pm.test(\"has more\", () => pm.expect(body.pagination.has_more).to.be.true);",
-                  "pm.environment.set(\"activities_cursor\", body.pagination.next_cursor);",
-                  "pm.environment.set(\"first_event_id\", body.data[0].event_id);"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Actor activities - page 2 (cursor)",
-          "protocolProfileBehavior": {
-            "strictSSL": false
-          },
-          "request": {
-            "method": "GET",
-            "header": [],
-            "url": {
-              "raw": "{{gateway_url}}/api/v1/actors/{{actor_id}}/activities?limit=1&cursor={{activities_cursor}}",
-              "host": [
-                "{{gateway_url}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "actors",
-                "{{actor_id}}",
-                "activities"
-              ],
-              "query": [
-                {
-                  "key": "limit",
-                  "value": "1"
-                },
-                {
-                  "key": "cursor",
-                  "value": "{{activities_cursor}}"
-                }
-              ]
-            },
-            "description": "Continues after page 1. The cursor is bound to the tenant and filters; change them and the cursor is rejected."
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"status 200\", () => pm.response.to.have.status(200));",
-                  "pm.test(\"JSON response\", () => pm.response.to.be.json);",
-                  "",
-                  "const body = pm.response.json();",
-                  "pm.test(\"page envelope\", () => {",
-                  "    pm.expect(body).to.have.property(\"data\").that.is.an(\"array\");",
-                  "    pm.expect(body.pagination).to.include.keys(\"next_cursor\", \"has_more\", \"limit\");",
-                  "});",
-                  "",
-                  "pm.test(\"no duplicate across pages\", () => pm.expect(body.data[0].event_id).to.not.eql(pm.environment.get(\"first_event_id\")));"
-                ]
-              }
-            }
-          ]
-        }
-      ]
-    },
-    {
-      "name": "03 Sessions",
-      "description": "Session journey: what happened during one session, in order. A session is a distinct session_id within the tenant.",
-      "item": [
-        {
-          "name": "List sessions",
-          "protocolProfileBehavior": {
-            "strictSSL": false
-          },
-          "request": {
-            "method": "GET",
-            "header": [],
-            "url": {
-              "raw": "{{gateway_url}}/api/v1/sessions?limit=50",
-              "host": [
-                "{{gateway_url}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "sessions"
-              ],
-              "query": [
-                {
-                  "key": "limit",
-                  "value": "50"
-                },
-                {
-                  "key": "actor_id",
-                  "value": "{{actor_id}}",
-                  "description": "",
-                  "disabled": true
-                },
-                {
-                  "key": "status",
-                  "value": "active",
-                  "description": "active|inactive",
-                  "disabled": true
-                },
-                {
-                  "key": "sort",
-                  "value": "started_at",
-                  "description": "last_activity_at (default) | started_at",
-                  "disabled": true
-                },
-                {
-                  "key": "order",
-                  "value": "desc",
-                  "description": "desc (default) | asc",
-                  "disabled": true
-                },
-                {
-                  "key": "source_application",
-                  "value": "urn:observa:application:postman",
-                  "description": "",
-                  "disabled": true
-                },
-                {
-                  "key": "q",
-                  "value": "postman-session-",
-                  "description": "session_id prefix",
-                  "disabled": true
-                },
-                {
-                  "key": "from",
-                  "value": "2026-01-01T00:00:00Z",
-                  "description": "",
-                  "disabled": true
-                },
-                {
-                  "key": "to",
-                  "value": "2026-01-31T00:00:00Z",
-                  "description": "",
-                  "disabled": true
-                },
-                {
-                  "key": "cursor",
-                  "value": "",
-                  "description": "",
-                  "disabled": true
-                }
-              ]
-            },
-            "description": "Session summaries, latest activity first. Without actor_id a time window always applies (default 7 days, max 31)."
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"status 200\", () => pm.response.to.have.status(200));",
-                  "pm.test(\"JSON response\", () => pm.response.to.be.json);",
-                  "",
-                  "const body = pm.response.json();",
-                  "pm.test(\"page envelope\", () => {",
-                  "    pm.expect(body).to.have.property(\"data\").that.is.an(\"array\");",
-                  "    pm.expect(body.pagination).to.include.keys(\"next_cursor\", \"has_more\", \"limit\");",
-                  "});"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "List sessions - filtered",
-          "protocolProfileBehavior": {
-            "strictSSL": false
-          },
-          "request": {
-            "method": "GET",
-            "header": [],
-            "url": {
-              "raw": "{{gateway_url}}/api/v1/sessions?actor_id={{actor_id}}&status=active&source_application=urn:observa:application:postman&sort=started_at&order=asc",
-              "host": [
-                "{{gateway_url}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "sessions"
-              ],
-              "query": [
-                {
-                  "key": "actor_id",
-                  "value": "{{actor_id}}"
-                },
-                {
-                  "key": "status",
-                  "value": "active"
-                },
-                {
-                  "key": "source_application",
-                  "value": "urn:observa:application:postman"
-                },
-                {
-                  "key": "sort",
-                  "value": "started_at"
-                },
-                {
-                  "key": "order",
-                  "value": "asc"
-                }
-              ]
-            },
-            "description": "Active sessions of one actor from one source application, oldest start first."
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"status 200\", () => pm.response.to.have.status(200));",
-                  "pm.test(\"JSON response\", () => pm.response.to.be.json);",
-                  "",
-                  "const body = pm.response.json();",
-                  "pm.test(\"page envelope\", () => {",
-                  "    pm.expect(body).to.have.property(\"data\").that.is.an(\"array\");",
-                  "    pm.expect(body.pagination).to.include.keys(\"next_cursor\", \"has_more\", \"limit\");",
-                  "});",
-                  "",
-                  "pm.test(\"sample session is active\", () => {",
-                  "    const s = body.data.find(x => x.session_id === pm.environment.get(\"session_id\"));",
-                  "    pm.expect(s, \"session listed\").to.exist;",
-                  "    pm.expect(s.status).to.eql(\"active\");",
-                  "    pm.expect(s.failure_count).to.eql(1);",
-                  "    pm.expect(s.actor_ids).to.eql([pm.environment.get(\"actor_id\")]);",
-                  "});"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Get session",
-          "protocolProfileBehavior": {
-            "strictSSL": false
-          },
-          "request": {
-            "method": "GET",
-            "header": [],
-            "url": {
-              "raw": "{{gateway_url}}/api/v1/sessions/{{session_id}}",
-              "host": [
-                "{{gateway_url}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "sessions",
-                "{{session_id}}"
-              ]
-            },
-            "description": "Session identity, time boundaries and activity summary over all of its events."
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"status 200\", () => pm.response.to.have.status(200));",
-                  "pm.test(\"JSON response\", () => pm.response.to.be.json);",
-                  "",
-                  "const body = pm.response.json();",
-                  "pm.test(\"scoped to the development tenant\", () => pm.expect(body.session.tenant_id).to.eql(pm.environment.get(\"tenant_id\")));",
-                  "pm.test(\"sections present\", () => pm.expect(body).to.include.keys(\"session\", \"time_boundaries\", \"activity_summary\"));",
-                  "pm.test(\"actor resolved after login\", () => pm.expect(body.session.actor_id).to.eql(pm.environment.get(\"actor_id\")));",
-                  "pm.test(\"all actors of the session listed\", () => {",
-                  "    pm.expect(body.session.actor_count).to.eql(1);",
-                  "    pm.expect(body.session.actor_ids).to.eql([pm.environment.get(\"actor_id\")]);",
-                  "});",
-                  "pm.test(\"counts\", () => {",
-                  "    pm.expect(body.activity_summary.activity_count).to.eql(3);",
-                  "    pm.expect(body.activity_summary.outcome_counts.failed).to.eql(1);",
-                  "    pm.expect(body.activity_summary.category_counts.user_action).to.eql(1);",
-                  "});"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Session activities (journey)",
-          "protocolProfileBehavior": {
-            "strictSSL": false
-          },
-          "request": {
-            "method": "GET",
-            "header": [],
-            "url": {
-              "raw": "{{gateway_url}}/api/v1/sessions/{{session_id}}/activities?limit=50",
-              "host": [
-                "{{gateway_url}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "sessions",
-                "{{session_id}}",
-                "activities"
-              ],
-              "query": [
-                {
-                  "key": "limit",
-                  "value": "50"
-                },
-                {
-                  "key": "category",
-                  "value": "user_action",
-                  "description": "",
-                  "disabled": true
-                },
-                {
-                  "key": "outcome",
-                  "value": "failed",
-                  "description": "",
-                  "disabled": true
-                },
-                {
-                  "key": "event_name",
-                  "value": "page.view",
-                  "description": "",
-                  "disabled": true
-                },
-                {
-                  "key": "application_id",
-                  "value": "loanapp-postman",
-                  "description": "",
-                  "disabled": true
-                },
-                {
-                  "key": "order",
-                  "value": "desc",
-                  "description": "asc (default) | desc",
-                  "disabled": true
-                },
-                {
-                  "key": "from",
-                  "value": "2026-01-01T00:00:00Z",
-                  "description": "",
-                  "disabled": true
-                },
-                {
-                  "key": "to",
-                  "value": "2026-01-31T00:00:00Z",
-                  "description": "",
-                  "disabled": true
-                }
-              ]
-            },
-            "description": "The session's events in chronological order (oldest first by default)."
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"status 200\", () => pm.response.to.have.status(200));",
-                  "pm.test(\"JSON response\", () => pm.response.to.be.json);",
-                  "",
-                  "const body = pm.response.json();",
-                  "pm.test(\"page envelope\", () => {",
-                  "    pm.expect(body).to.have.property(\"data\").that.is.an(\"array\");",
-                  "    pm.expect(body.pagination).to.include.keys(\"next_cursor\", \"has_more\", \"limit\");",
-                  "});",
-                  "",
-                  "pm.test(\"chronological journey\", () => pm.expect(body.data.map(a => a.event_name)).to.eql([\"page.view\", \"auth.login_succeeded\", \"loan.submit\"]));",
-                  "pm.test(\"anonymous event has null actor\", () => pm.expect(body.data[0].actor_id).to.be.null);"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Session activities - page 1",
-          "protocolProfileBehavior": {
-            "strictSSL": false
-          },
-          "request": {
-            "method": "GET",
-            "header": [],
-            "url": {
-              "raw": "{{gateway_url}}/api/v1/sessions/{{session_id}}/activities?limit=2",
-              "host": [
-                "{{gateway_url}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "sessions",
-                "{{session_id}}",
-                "activities"
-              ],
-              "query": [
-                {
-                  "key": "limit",
-                  "value": "2"
-                }
-              ]
-            },
-            "description": "Cursor pagination over the journey."
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"status 200\", () => pm.response.to.have.status(200));",
-                  "pm.test(\"JSON response\", () => pm.response.to.be.json);",
-                  "",
-                  "const body = pm.response.json();",
-                  "pm.test(\"page envelope\", () => {",
-                  "    pm.expect(body).to.have.property(\"data\").that.is.an(\"array\");",
-                  "    pm.expect(body.pagination).to.include.keys(\"next_cursor\", \"has_more\", \"limit\");",
-                  "});",
-                  "",
-                  "pm.test(\"two items and more\", () => { pm.expect(body.data).to.have.lengthOf(2); pm.expect(body.pagination.has_more).to.be.true; });",
-                  "pm.environment.set(\"session_activities_cursor\", body.pagination.next_cursor);"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Session activities - page 2 (cursor)",
-          "protocolProfileBehavior": {
-            "strictSSL": false
-          },
-          "request": {
-            "method": "GET",
-            "header": [],
-            "url": {
-              "raw": "{{gateway_url}}/api/v1/sessions/{{session_id}}/activities?limit=2&cursor={{session_activities_cursor}}",
-              "host": [
-                "{{gateway_url}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "sessions",
-                "{{session_id}}",
-                "activities"
-              ],
-              "query": [
-                {
-                  "key": "limit",
-                  "value": "2"
-                },
-                {
-                  "key": "cursor",
-                  "value": "{{session_activities_cursor}}"
-                }
-              ]
-            },
-            "description": "Remaining event; last page has next_cursor null."
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"status 200\", () => pm.response.to.have.status(200));",
-                  "pm.test(\"JSON response\", () => pm.response.to.be.json);",
-                  "",
-                  "const body = pm.response.json();",
-                  "pm.test(\"page envelope\", () => {",
-                  "    pm.expect(body).to.have.property(\"data\").that.is.an(\"array\");",
-                  "    pm.expect(body.pagination).to.include.keys(\"next_cursor\", \"has_more\", \"limit\");",
-                  "});",
-                  "",
-                  "pm.test(\"last event, last page\", () => {",
-                  "    pm.expect(body.data.map(a => a.event_name)).to.eql([\"loan.submit\"]);",
-                  "    pm.expect(body.pagination.has_more).to.be.false;",
-                  "    pm.expect(body.pagination.next_cursor).to.be.null;",
-                  "});"
-                ]
-              }
-            }
-          ]
-        }
-      ]
-    },
-    {
-      "name": "04 Error handling",
-      "description": "Representative error responses: {\"error\": {\"code\", \"message\", \"request_id\"}}.",
-      "item": [
-        {
-          "name": "Unsupported parameter -> 400",
-          "protocolProfileBehavior": {
-            "strictSSL": false
-          },
-          "request": {
-            "method": "GET",
-            "header": [],
-            "url": {
-              "raw": "{{gateway_url}}/api/v1/actors?screen=home",
-              "host": [
-                "{{gateway_url}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "actors"
-              ],
-              "query": [
-                {
-                  "key": "screen",
-                  "value": "home"
-                }
-              ]
-            },
-            "description": "Unknown filters are rejected, never ignored."
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"status 400\", () => pm.response.to.have.status(400));",
-                  "pm.test(\"error code invalid_parameter\", () => pm.expect(pm.response.json().error.code).to.eql(\"invalid_parameter\"));"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Limit above maximum -> 400",
-          "protocolProfileBehavior": {
-            "strictSSL": false
-          },
-          "request": {
-            "method": "GET",
-            "header": [],
-            "url": {
-              "raw": "{{gateway_url}}/api/v1/sessions?limit=500",
-              "host": [
-                "{{gateway_url}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "sessions"
-              ],
-              "query": [
-                {
-                  "key": "limit",
-                  "value": "500"
-                }
-              ]
-            },
-            "description": "limit must be 1-200."
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"status 400\", () => pm.response.to.have.status(400));",
-                  "pm.test(\"error code invalid_parameter\", () => pm.expect(pm.response.json().error.code).to.eql(\"invalid_parameter\"));"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Invalid category -> 400",
-          "protocolProfileBehavior": {
-            "strictSSL": false
-          },
-          "request": {
-            "method": "GET",
-            "header": [],
-            "url": {
-              "raw": "{{gateway_url}}/api/v1/sessions/{{session_id}}/activities?category=navigation",
-              "host": [
-                "{{gateway_url}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "sessions",
-                "{{session_id}}",
-                "activities"
-              ],
-              "query": [
-                {
-                  "key": "category",
-                  "value": "navigation"
-                }
-              ]
-            },
-            "description": "category must be a contract category."
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"status 400\", () => pm.response.to.have.status(400));",
-                  "pm.test(\"error code invalid_parameter\", () => pm.expect(pm.response.json().error.code).to.eql(\"invalid_parameter\"));"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Malformed cursor -> 400",
-          "protocolProfileBehavior": {
-            "strictSSL": false
-          },
-          "request": {
-            "method": "GET",
-            "header": [],
-            "url": {
-              "raw": "{{gateway_url}}/api/v1/sessions?cursor=not-a-cursor",
-              "host": [
-                "{{gateway_url}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "sessions"
-              ],
-              "query": [
-                {
-                  "key": "cursor",
-                  "value": "not-a-cursor"
-                }
-              ]
-            },
-            "description": "Cursors are opaque and validated."
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"status 400\", () => pm.response.to.have.status(400));",
-                  "pm.test(\"error code invalid_cursor\", () => pm.expect(pm.response.json().error.code).to.eql(\"invalid_cursor\"));"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Cursor reused with other filters -> 400",
-          "protocolProfileBehavior": {
-            "strictSSL": false
-          },
-          "request": {
-            "method": "GET",
-            "header": [],
-            "url": {
-              "raw": "{{gateway_url}}/api/v1/actors/{{actor_id}}/activities?limit=1&outcome=failed&cursor={{activities_cursor}}",
-              "host": [
-                "{{gateway_url}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "actors",
-                "{{actor_id}}",
-                "activities"
-              ],
-              "query": [
-                {
-                  "key": "limit",
-                  "value": "1"
-                },
-                {
-                  "key": "outcome",
-                  "value": "failed"
-                },
-                {
-                  "key": "cursor",
-                  "value": "{{activities_cursor}}"
-                }
-              ]
-            },
-            "description": "A cursor is bound to the filters it was issued for."
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"status 400\", () => pm.response.to.have.status(400));",
-                  "pm.test(\"error code invalid_cursor\", () => pm.expect(pm.response.json().error.code).to.eql(\"invalid_cursor\"));"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Unknown actor -> 404",
-          "protocolProfileBehavior": {
-            "strictSSL": false
-          },
-          "request": {
-            "method": "GET",
-            "header": [],
-            "url": {
-              "raw": "{{gateway_url}}/api/v1/actors/no-such-actor",
-              "host": [
-                "{{gateway_url}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "actors",
-                "no-such-actor"
-              ]
-            },
-            "description": "Not found within the tenant."
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"status 404\", () => pm.response.to.have.status(404));",
-                  "pm.test(\"error code not_found\", () => pm.expect(pm.response.json().error.code).to.eql(\"not_found\"));"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Unknown session -> 404",
-          "protocolProfileBehavior": {
-            "strictSSL": false
-          },
-          "request": {
-            "method": "GET",
-            "header": [],
-            "url": {
-              "raw": "{{gateway_url}}/api/v1/sessions/no-such-session",
-              "host": [
-                "{{gateway_url}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "sessions",
-                "no-such-session"
-              ]
-            },
-            "description": "Not found within the tenant."
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"status 404\", () => pm.response.to.have.status(404));",
-                  "pm.test(\"error code not_found\", () => pm.expect(pm.response.json().error.code).to.eql(\"not_found\"));"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Dashboard tenant parameter -> 400",
-          "protocolProfileBehavior": {
-            "strictSSL": false
-          },
-          "request": {
-            "method": "GET",
-            "header": [],
-            "url": {
-              "raw": "{{gateway_url}}/api/v1/dashboard/overview?tenant_id=tenant-other",
-              "host": [
-                "{{gateway_url}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "dashboard",
-                "overview"
-              ],
-              "query": [
-                {
-                  "key": "tenant_id",
-                  "value": "tenant-other"
-                }
-              ]
-            },
-            "description": "The tenant comes only from the trusted identity; a tenant_id parameter is rejected like any unsupported parameter."
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"status 400\", () => pm.response.to.have.status(400));",
-                  "pm.test(\"error code invalid_parameter\", () => pm.expect(pm.response.json().error.code).to.eql(\"invalid_parameter\"));"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Dashboard window over 31 days -> 400",
-          "protocolProfileBehavior": {
-            "strictSSL": false
-          },
-          "request": {
-            "method": "GET",
-            "header": [],
-            "url": {
-              "raw": "{{gateway_url}}/api/v1/dashboard/overview?from=2026-01-01T00:00:00Z&to=2026-03-01T00:00:00Z",
-              "host": [
-                "{{gateway_url}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "dashboard",
-                "overview"
-              ],
-              "query": [
-                {
-                  "key": "from",
-                  "value": "2026-01-01T00:00:00Z",
-                  "description": "RFC 3339 with offset, inclusive. Default: 7 days (default_time_range) before to"
-                },
-                {
-                  "key": "to",
-                  "value": "2026-03-01T00:00:00Z",
-                  "description": "RFC 3339 with offset, exclusive. Default: now. Span at most 31 days (max_time_range)"
-                }
-              ]
-            },
-            "description": "The reporting window may not exceed max_time_range (31 days)."
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"status 400\", () => pm.response.to.have.status(400));",
-                  "pm.test(\"error code invalid_parameter\", () => pm.expect(pm.response.json().error.code).to.eql(\"invalid_parameter\"));"
-                ]
-              }
-            }
-          ]
-        }
-      ]
-    },
-    {
-      "name": "05 Dashboard",
-      "description": "GET /api/v1/dashboard/overview: tenant-wide totals, daily activity trend (UTC days), category and outcome breakdowns for one reporting window [from, to). Only from and to are accepted; the response is not paginated. All counts are distinct logical events inside the window.",
-      "item": [
-        {
-          "name": "Dashboard overview (default window)",
-          "protocolProfileBehavior": {
-            "strictSSL": false
-          },
-          "request": {
-            "method": "GET",
-            "header": [],
-            "url": {
-              "raw": "{{gateway_url}}/api/v1/dashboard/overview",
-              "host": [
-                "{{gateway_url}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "dashboard",
-                "overview"
-              ],
-              "query": [
-                {
-                  "key": "from",
-                  "value": "2026-01-01T00:00:00Z",
-                  "description": "RFC 3339 with offset, inclusive. Default: 7 days (default_time_range) before to",
-                  "disabled": true
-                },
-                {
-                  "key": "to",
-                  "value": "2026-01-08T00:00:00Z",
-                  "description": "RFC 3339 with offset, exclusive. Default: now. Span at most 31 days (max_time_range)",
-                  "disabled": true
-                }
-              ]
-            },
-            "description": "Without from/to: the last 7 days up to now. The applied window is echoed in `window`; the first and last trend days are partial."
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"status 200\", () => pm.response.to.have.status(200));",
-                  "pm.test(\"JSON response\", () => pm.response.to.be.json);",
-                  "",
-                  "const body = pm.response.json();",
-                  "const s = body.summary;",
-                  "pm.test(\"overview shape\", () => {",
-                  "    pm.expect(body).to.have.all.keys(\"window\", \"summary\", \"activity_trend\", \"category_breakdown\", \"outcome_breakdown\");",
-                  "    pm.expect(body.window).to.have.all.keys(\"from\", \"to\");",
-                  "    pm.expect(s).to.have.all.keys(\"total_events\", \"unique_actors\", \"total_sessions\", \"failed_events\", \"failure_rate_percent\");",
-                  "    pm.expect(body.category_breakdown).to.have.all.keys(\"user_action\", \"business_state\", \"technical_signal\");",
-                  "    pm.expect(body.outcome_breakdown).to.have.all.keys(\"succeeded\", \"failed\", \"denied\", \"cancelled\", \"unknown\", \"unspecified\");",
-                  "    pm.expect(body.activity_trend).to.be.an(\"array\").that.is.not.empty;",
-                  "});",
-                  "",
-                  "pm.test(\"trend has one entry per UTC day, oldest first\", () => {",
-                  "    const dates = body.activity_trend.map(d => d.date);",
-                  "    pm.expect(dates[0]).to.eql(body.window.from.slice(0, 10));",
-                  "    dates.forEach((d, i) => {",
-                  "        if (i > 0) pm.expect(Date.parse(d) - Date.parse(dates[i - 1])).to.eql(86400000);",
-                  "    });",
-                  "    body.activity_trend.forEach(d => pm.expect(d).to.have.all.keys(\"date\", \"event_count\", \"unique_actor_count\", \"session_count\", \"failed_event_count\"));",
-                  "});",
-                  "",
-                  "const sum = o => Object.values(o).reduce((a, b) => a + b, 0);",
-                  "pm.test(\"breakdowns and trend add up to total_events\", () => {",
-                  "    pm.expect(sum(body.category_breakdown)).to.eql(s.total_events);",
-                  "    pm.expect(sum(body.outcome_breakdown)).to.eql(s.total_events);",
-                  "    pm.expect(body.activity_trend.reduce((a, d) => a + d.event_count, 0)).to.eql(s.total_events);",
-                  "    pm.expect(body.outcome_breakdown.failed).to.eql(s.failed_events);",
-                  "});",
-                  "",
-                  "pm.test(\"failure rate = failed / total * 100, two decimals\", () => {",
-                  "    const expected = s.total_events === 0 ? 0 : Math.round(s.failed_events / s.total_events * 10000) / 100;",
-                  "    pm.expect(s.failure_rate_percent).to.eql(expected);",
-                  "});",
-                  "",
-                  "// The '00 Setup' journey (3 events, one failed) was ingested just now.",
-                  "if (pm.environment.get(\"session_id\")) {",
-                  "    pm.test(\"includes the sample journey\", () => {",
-                  "        pm.expect(s.total_events).to.be.at.least(3);",
-                  "        pm.expect(s.failed_events).to.be.at.least(1);",
-                  "        pm.expect(s.unique_actors).to.be.at.least(1);",
-                  "        pm.expect(s.total_sessions).to.be.at.least(1);",
-                  "    });",
-                  "}"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Dashboard overview - explicit window",
-          "protocolProfileBehavior": {
-            "strictSSL": false
-          },
-          "request": {
-            "method": "GET",
-            "header": [],
-            "url": {
-              "raw": "{{gateway_url}}/api/v1/dashboard/overview?from={{dashboard_from}}&to={{dashboard_to}}",
-              "host": [
-                "{{gateway_url}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "dashboard",
-                "overview"
-              ],
-              "query": [
-                {
-                  "key": "from",
-                  "value": "{{dashboard_from}}",
-                  "description": "RFC 3339 with offset, inclusive. Default: 7 days (default_time_range) before to"
-                },
-                {
-                  "key": "to",
-                  "value": "{{dashboard_to}}",
-                  "description": "RFC 3339 with offset, exclusive. Default: now. Span at most 31 days (max_time_range)"
-                }
-              ]
-            },
-            "description": "The last 7 whole UTC days (computed by the pre-request script), so every trend bucket is a full day."
-          },
-          "event": [
-            {
-              "listen": "prerequest",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "// Last 7 whole UTC days, today included: [today - 6 days, tomorrow).",
-                  "const day = 86400000;",
-                  "const today = new Date(Math.floor(Date.now() / day) * day);",
-                  "pm.variables.set(\"dashboard_from\", new Date(today.getTime() - 6 * day).toISOString().replace(\".000Z\", \"Z\"));",
-                  "pm.variables.set(\"dashboard_to\", new Date(today.getTime() + day).toISOString().replace(\".000Z\", \"Z\"));"
-                ]
-              }
-            },
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"status 200\", () => pm.response.to.have.status(200));",
-                  "pm.test(\"JSON response\", () => pm.response.to.be.json);",
-                  "",
-                  "const body = pm.response.json();",
-                  "const s = body.summary;",
-                  "pm.test(\"overview shape\", () => {",
-                  "    pm.expect(body).to.have.all.keys(\"window\", \"summary\", \"activity_trend\", \"category_breakdown\", \"outcome_breakdown\");",
-                  "    pm.expect(body.window).to.have.all.keys(\"from\", \"to\");",
-                  "    pm.expect(s).to.have.all.keys(\"total_events\", \"unique_actors\", \"total_sessions\", \"failed_events\", \"failure_rate_percent\");",
-                  "    pm.expect(body.category_breakdown).to.have.all.keys(\"user_action\", \"business_state\", \"technical_signal\");",
-                  "    pm.expect(body.outcome_breakdown).to.have.all.keys(\"succeeded\", \"failed\", \"denied\", \"cancelled\", \"unknown\", \"unspecified\");",
-                  "    pm.expect(body.activity_trend).to.be.an(\"array\").that.is.not.empty;",
-                  "});",
-                  "",
-                  "pm.test(\"trend has one entry per UTC day, oldest first\", () => {",
-                  "    const dates = body.activity_trend.map(d => d.date);",
-                  "    pm.expect(dates[0]).to.eql(body.window.from.slice(0, 10));",
-                  "    dates.forEach((d, i) => {",
-                  "        if (i > 0) pm.expect(Date.parse(d) - Date.parse(dates[i - 1])).to.eql(86400000);",
-                  "    });",
-                  "    body.activity_trend.forEach(d => pm.expect(d).to.have.all.keys(\"date\", \"event_count\", \"unique_actor_count\", \"session_count\", \"failed_event_count\"));",
-                  "});",
-                  "",
-                  "const sum = o => Object.values(o).reduce((a, b) => a + b, 0);",
-                  "pm.test(\"breakdowns and trend add up to total_events\", () => {",
-                  "    pm.expect(sum(body.category_breakdown)).to.eql(s.total_events);",
-                  "    pm.expect(sum(body.outcome_breakdown)).to.eql(s.total_events);",
-                  "    pm.expect(body.activity_trend.reduce((a, d) => a + d.event_count, 0)).to.eql(s.total_events);",
-                  "    pm.expect(body.outcome_breakdown.failed).to.eql(s.failed_events);",
-                  "});",
-                  "",
-                  "pm.test(\"failure rate = failed / total * 100, two decimals\", () => {",
-                  "    const expected = s.total_events === 0 ? 0 : Math.round(s.failed_events / s.total_events * 10000) / 100;",
-                  "    pm.expect(s.failure_rate_percent).to.eql(expected);",
-                  "});",
-                  "",
-                  "pm.test(\"requested window echoed, 7 daily buckets\", () => {",
-                  "    pm.expect(body.window.from).to.eql(pm.variables.get(\"dashboard_from\"));",
-                  "    pm.expect(body.window.to).to.eql(pm.variables.get(\"dashboard_to\"));",
-                  "    pm.expect(body.activity_trend).to.have.lengthOf(7);",
-                  "});"
-                ]
-              }
-            }
-          ]
-        },
-        {
-          "name": "Dashboard overview - window without events",
-          "protocolProfileBehavior": {
-            "strictSSL": false
-          },
-          "request": {
-            "method": "GET",
-            "header": [],
-            "url": {
-              "raw": "{{gateway_url}}/api/v1/dashboard/overview?from=2000-01-01T00:00:00Z&to=2000-01-03T00:00:00Z",
-              "host": [
-                "{{gateway_url}}"
-              ],
-              "path": [
-                "api",
-                "v1",
-                "dashboard",
-                "overview"
-              ],
-              "query": [
-                {
-                  "key": "from",
-                  "value": "2000-01-01T00:00:00Z",
-                  "description": "RFC 3339 with offset, inclusive. Default: 7 days (default_time_range) before to"
-                },
-                {
-                  "key": "to",
-                  "value": "2000-01-03T00:00:00Z",
-                  "description": "RFC 3339 with offset, exclusive. Default: now. Span at most 31 days (max_time_range)"
-                }
-              ]
-            },
-            "description": "A past window with no events returns zeros and a zero-filled trend, never null."
-          },
-          "event": [
-            {
-              "listen": "test",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "pm.test(\"status 200\", () => pm.response.to.have.status(200));",
-                  "pm.test(\"JSON response\", () => pm.response.to.be.json);",
-                  "",
-                  "const body = pm.response.json();",
-                  "const s = body.summary;",
-                  "pm.test(\"overview shape\", () => {",
-                  "    pm.expect(body).to.have.all.keys(\"window\", \"summary\", \"activity_trend\", \"category_breakdown\", \"outcome_breakdown\");",
-                  "    pm.expect(body.window).to.have.all.keys(\"from\", \"to\");",
-                  "    pm.expect(s).to.have.all.keys(\"total_events\", \"unique_actors\", \"total_sessions\", \"failed_events\", \"failure_rate_percent\");",
-                  "    pm.expect(body.category_breakdown).to.have.all.keys(\"user_action\", \"business_state\", \"technical_signal\");",
-                  "    pm.expect(body.outcome_breakdown).to.have.all.keys(\"succeeded\", \"failed\", \"denied\", \"cancelled\", \"unknown\", \"unspecified\");",
-                  "    pm.expect(body.activity_trend).to.be.an(\"array\").that.is.not.empty;",
-                  "});",
-                  "",
-                  "pm.test(\"trend has one entry per UTC day, oldest first\", () => {",
-                  "    const dates = body.activity_trend.map(d => d.date);",
-                  "    pm.expect(dates[0]).to.eql(body.window.from.slice(0, 10));",
-                  "    dates.forEach((d, i) => {",
-                  "        if (i > 0) pm.expect(Date.parse(d) - Date.parse(dates[i - 1])).to.eql(86400000);",
-                  "    });",
-                  "    body.activity_trend.forEach(d => pm.expect(d).to.have.all.keys(\"date\", \"event_count\", \"unique_actor_count\", \"session_count\", \"failed_event_count\"));",
-                  "});",
-                  "",
-                  "const sum = o => Object.values(o).reduce((a, b) => a + b, 0);",
-                  "pm.test(\"breakdowns and trend add up to total_events\", () => {",
-                  "    pm.expect(sum(body.category_breakdown)).to.eql(s.total_events);",
-                  "    pm.expect(sum(body.outcome_breakdown)).to.eql(s.total_events);",
-                  "    pm.expect(body.activity_trend.reduce((a, d) => a + d.event_count, 0)).to.eql(s.total_events);",
-                  "    pm.expect(body.outcome_breakdown.failed).to.eql(s.failed_events);",
-                  "});",
-                  "",
-                  "pm.test(\"failure rate = failed / total * 100, two decimals\", () => {",
-                  "    const expected = s.total_events === 0 ? 0 : Math.round(s.failed_events / s.total_events * 10000) / 100;",
-                  "    pm.expect(s.failure_rate_percent).to.eql(expected);",
-                  "});",
-                  "",
-                  "pm.test(\"empty window: zero counts, zero-filled days\", () => {",
-                  "    pm.expect(s).to.eql({total_events: 0, unique_actors: 0, total_sessions: 0, failed_events: 0, failure_rate_percent: 0});",
-                  "    pm.expect(body.activity_trend).to.have.lengthOf(2);",
-                  "    body.activity_trend.forEach(d => pm.expect(d.event_count).to.eql(0));",
-                  "});"
-                ]
-              }
-            }
-          ]
-        }
-      ]
-    }
-  ]
-}
+# Plain-Envoy fallback, rendered by envsubst for local Compose. Keep issuer,
+# audience, claim mapping, TLS and edge rate-limit threshold aligned with the
+# Gateway API SecurityPolicy/BackendTrafficPolicy in this directory.
+static_resources:
+  listeners:
+    - name: observa_https
+      address:
+        socket_address: { address: 0.0.0.0, port_value: 8443 }
+      filter_chains:
+        - transport_socket:
+            name: envoy.transport_sockets.tls
+            typed_config:
+              "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.DownstreamTlsContext
+              common_tls_context:
+                tls_certificates:
+                  - certificate_chain:
+                      filename: /etc/envoy/certs/tls.crt
+                    private_key:
+                      filename: /etc/envoy/certs/tls.key
+          filters:
+            - name: envoy.filters.network.http_connection_manager
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                stat_prefix: observa_edge
+                access_log:
+                  - name: envoy.access_loggers.stdout
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.access_loggers.stream.v3.StdoutAccessLog
+                      log_format:
+                        json_format:
+                          start_time: "%START_TIME%"
+                          method: "%REQ(:METHOD)%"
+                          path: "%REQ(:PATH)%"
+                          response_code: "%RESPONSE_CODE%"
+                          response_flags: "%RESPONSE_FLAGS%"
+                          response_code_details: "%RESPONSE_CODE_DETAILS%"
+                          upstream_cluster: "%UPSTREAM_CLUSTER%"
+                          upstream_host: "%UPSTREAM_HOST%"
+                          duration_ms: "%DURATION%"
+                          request_id: "%REQ(X-REQUEST-ID)%"
+                codec_type: AUTO
+                use_remote_address: true
+                normalize_path: true
+                merge_slashes: true
+                route_config:
+                  name: observa_routes
+                  virtual_hosts:
+                    - name: observa_api
+                      domains: ["*"]
+                      typed_per_filter_config:
+                        envoy.filters.http.cors:
+                          "@type": type.googleapis.com/envoy.extensions.filters.http.cors.v3.CorsPolicy
+                          allow_origin_string_match:
+                            - exact: "${OBSERVA_CORS_ALLOWED_ORIGIN}"
+                          allow_methods: "GET, POST, PUT, PATCH, DELETE, OPTIONS"
+                          allow_headers: "authorization,content-type,x-request-id"
+                          expose_headers: "x-request-id"
+                          max_age: "86400"
+                          allow_credentials: false
+                          forward_not_matching_preflights: false
+                      routes:
+                        # --- Query service (observa-query-service): read-only GET API ---
+                        # CORS preflight for the query API; enable together with
+                        # the envoy.filters.http.cors filter below.
+                        # - match:
+                        #     prefix: "/api/v1/"
+                        #     headers:
+                        #       - name: ":method"
+                        #         exact_match: OPTIONS
+                        #       - name: origin
+                        #         present_match: true
+                        #       - name: access-control-request-method
+                        #         present_match: true
+                        #   route:
+                        #     cluster: query_service
+                        #     timeout: 3s
+                        # The query service is scoped by tenant only (no source identity).
+                        # x-observa-tenant is removed from the client request before
+                        # authentication (header_mutation filter, per route): the
+                        # tenant must come from the validated JWT (jwt_authn
+                        # claim_to_headers) or, in local development, from the
+                        # service's development.tenant_id - never from the caller.
+                        - match:
+                            path_separated_prefix: "/api/v1/actors"
+                            headers: [{ name: ":method", string_match: { exact: GET } }]
+                          route:
+                            cluster: query_service
+                            timeout: 15s
+                            rate_limits:
+                              - actions:
+                                  - generic_key:
+                                      descriptor_value: query
+                          typed_per_filter_config:
+                            envoy.filters.http.header_mutation:
+                              "@type": type.googleapis.com/envoy.extensions.filters.http.header_mutation.v3.HeaderMutationPerRoute
+                              mutations:
+                                request_mutations:
+                                  - remove: x-observa-tenant
+                        - match:
+                            path_separated_prefix: "/api/v1/sessions"
+                            headers: [{ name: ":method", string_match: { exact: GET } }]
+                          route:
+                            cluster: query_service
+                            timeout: 15s
+                            rate_limits:
+                              - actions:
+                                  - generic_key:
+                                      descriptor_value: query
+                          typed_per_filter_config:
+                            envoy.filters.http.header_mutation:
+                              "@type": type.googleapis.com/envoy.extensions.filters.http.header_mutation.v3.HeaderMutationPerRoute
+                              mutations:
+                                request_mutations:
+                                  - remove: x-observa-tenant
+                        - match:
+                            path: "/api/v1/dashboard/overview"
+                            headers: [{ name: ":method", string_match: { exact: GET } }]
+                          route:
+                            cluster: query_service
+                            timeout: 15s
+                            rate_limits:
+                              - actions:
+                                  - generic_key:
+                                      descriptor_value: query
+                          typed_per_filter_config:
+                            envoy.filters.http.header_mutation:
+                              "@type": type.googleapis.com/envoy.extensions.filters.http.header_mutation.v3.HeaderMutationPerRoute
+                              mutations:
+                                request_mutations:
+                                  - remove: x-observa-tenant
+                        - match:
+                            {
+                              path: "/v1/events",
+                              headers: [{ name: ":method", exact_match: POST }],
+                            }
+                          route:
+                            cluster: ingestion
+                            timeout: 15s
+                            rate_limits:
+                              - actions:
+                                  - generic_key:
+                                      descriptor_value: ingestion
+                        # Query service probes: /health/query/live, /health/query/ready.
+                        - match: { prefix: "/health/query/" }
+                          route:
+                            cluster: query_service
+                            timeout: 3s
+                            prefix_rewrite: "/health/"
+                        - match: { prefix: "/health/" }
+                          route: { cluster: ingestion, timeout: 3s }
+                        - match: { prefix: "/" }
+                          direct_response: { status: 404 }
+                http_filters:
+                  # - name: envoy.filters.http.cors
+                  #   typed_config:
+                  #     "@type": type.googleapis.com/envoy.extensions.filters.http.cors.v3.Cors
+                  # Strips the caller-supplied tenant header on routes that opt in via
+                  # typed_per_filter_config (the query routes). It must stay before
+                  # jwt_authn so that only claim_to_headers can set them.
+                  - name: envoy.filters.http.header_mutation
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.header_mutation.v3.HeaderMutation
+                      mutations: {}
+                  # - name: envoy.filters.http.jwt_authn
+                  #   typed_config:
+                  #     "@type": type.googleapis.com/envoy.extensions.filters.http.jwt_authn.v3.JwtAuthentication
+                  #     bypass_cors_preflight: true
+                  #     providers:
+                  #       observa:
+                  #         issuer: "${OBSERVA_JWT_ISSUER}"
+                  #         audiences: ["${OBSERVA_JWT_AUDIENCE}"]
+                  #         forward: false
+                  #         remote_jwks:
+                  #           http_uri:
+                  #             uri: "${OBSERVA_JWKS_URL}"
+                  #             cluster: jwks_cluster
+                  #             timeout: 3s
+                  #           cache_duration: 300s
+                  #         claim_to_headers:
+                  #           - header_name: x-observa-tenant
+                  #             claim_name: tenant_id
+                  #           - header_name: x-observa-source
+                  #             claim_name: source_id
+                  #     rules:
+                  #       - match: { prefix: "/v1/" }
+                  #         requires: { provider_name: observa }
+                  #       - match: { prefix: "/api/v1/" }
+                  #         requires: { provider_name: observa }
+                  #       - match: { prefix: "/" }
+                  #         requires: { allow_missing: {} }
+                  - name: envoy.filters.http.rate_limit
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.ratelimit.v3.RateLimit
+                      domain: observa-ingestion
+                      failure_mode_deny: true
+                      # Deadline for the rate-limit RPC. The filter does not use
+                      # grpc_service.timeout below; without this it defaults to
+                      # 20ms, and checks on a new HTTP/2 connection to the
+                      # ratelimit service then fail closed with a 500.
+                      timeout: 5s
+                      rate_limit_service:
+                        grpc_service:
+                          envoy_grpc: { cluster_name: rate_limit_cluster }
+                          timeout: 5s
+                        transport_api_version: V3
+                  - name: envoy.filters.http.router
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+  clusters:
+    - name: ingestion
+      type: STRICT_DNS
+      connect_timeout: 2s
+      lb_policy: ROUND_ROBIN
+      health_checks:
+        - timeout: 2s
+          interval: 5s
+          unhealthy_threshold: 3
+          healthy_threshold: 2
+          http_health_check:
+            path: "/health/ready"
+      load_assignment:
+        cluster_name: ingestion
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address: { address: ingestion, port_value: 8080 }
+    - name: query_service
+      type: STRICT_DNS
+      connect_timeout: 2s
+      lb_policy: ROUND_ROBIN
+      health_checks:
+        - timeout: 2s
+          interval: 5s
+          unhealthy_threshold: 3
+          healthy_threshold: 2
+          http_health_check:
+            path: "/health/ready"
+      load_assignment:
+        cluster_name: query_service
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address: { address: query-service, port_value: 8082 }
+    - name: rate_limit_cluster
+      type: STRICT_DNS
+      connect_timeout: 1s
+      http2_protocol_options: {}
+      lb_policy: ROUND_ROBIN
+      load_assignment:
+        cluster_name: rate_limit_cluster
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address: { address: ratelimit, port_value: 8081 }
+    # - name: jwks_cluster
+    #   type: STRICT_DNS
+    #   dns_lookup_family: V4_ONLY
+    #   connect_timeout: 2s
+    #   lb_policy: ROUND_ROBIN
+    #   load_assignment:
+    #     cluster_name: jwks_cluster
+    #     endpoints:
+    #       - lb_endpoints:
+    #           - endpoint:
+    #               address:
+    #                 socket_address:
+    #                   address: "${OBSERVA_JWKS_HOST}"
+    #                   port_value: ${OBSERVA_JWKS_PORT}
+    #   transport_socket:
+    #     name: envoy.transport_sockets.tls
+    #     typed_config:
+    #       "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
+    #       sni: "${OBSERVA_JWKS_HOST}" # Server Name Indication
+    #       common_tls_context:
+    #         validation_context:
+    #           trusted_ca: { filename: /etc/ssl/certs/ca-certificates.crt }
+    #           match_typed_subject_alt_names:
+    #             - san_type: DNS
+    #               matcher:
+    #                 exact: "${OBSERVA_JWKS_HOST}"
+admin:
+  access_log_path: /dev/null
+  address:
+    socket_address: { address: 127.0.0.1, port_value: 9901 }

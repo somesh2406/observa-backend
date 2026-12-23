@@ -1,0 +1,17 @@
+services:
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+    container_name: observa-kafka-ui
+    profiles: ["ui"]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8023:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: "observa-development"
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: "kafka:29092"
+    networks: [observa-local-net]
+
+networks:
+  observa-local-net:
+    name: observa-local-net
+    external: true

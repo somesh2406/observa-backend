@@ -19,6 +19,7 @@ pipeline {
     environment {
         COMPOSE_FILE = 'deploy/server/docker-compose.yml'
         ENV_CREDENTIAL_ID = 'observa-development-env'
+        GO_VERSION = '1.27.3'
     }
 
     stages {
@@ -43,27 +44,23 @@ pipeline {
                 sh '''
                     set -eu
 
-                    echo "=== Go ==="
+                    echo "Checking Go..."
                     go version
 
-                    echo "=== Docker ==="
+                    echo "Checking Docker..."
                     docker version
 
-                    echo "=== Docker Compose ==="
+                    echo "Checking Docker Compose..."
                     docker compose version
 
-                    echo "=== Python ==="
+                    echo "Checking Python..."
                     python3 --version
 
-                    echo "=== Required Files ==="
+                    echo "Checking required files..."
                     test -f Dockerfile
                     test -f go.work
-                    test -f requirements-dev.txt
-                    test -f scripts/validate_event_schemas.py
                     test -f deploy/server/docker-compose.yml
                     test -f deploy/gateway/envoy.yaml
-
-                    echo "Toolchain validation completed."
                 '''
             }
         }
@@ -81,15 +78,13 @@ pipeline {
                     "
 
                     for module in $modules; do
-                        echo "=== Testing: $module ==="
+                        echo "Testing module: $module"
 
                         (
                             cd "$module"
                             go test ./...
                         )
                     done
-
-                    echo "All Go tests passed."
                 '''
             }
         }
@@ -107,15 +102,13 @@ pipeline {
                     "
 
                     for module in $modules; do
-                        echo "=== Running go vet: $module ==="
+                        echo "Running go vet: $module"
 
                         (
                             cd "$module"
                             go vet ./...
                         )
                     done
-
-                    echo "Go vet completed successfully."
                 '''
             }
         }
@@ -125,20 +118,14 @@ pipeline {
                 sh '''
                     set -eu
 
-                    echo "Creating Python virtual environment..."
-
                     python3 -m venv .venv
 
                     .venv/bin/pip install \
                         --disable-pip-version-check \
                         -r requirements-dev.txt
 
-                    echo "Validating event schemas..."
-
                     .venv/bin/python \
                         scripts/validate_event_schemas.py
-
-                    echo "Event contract validation passed."
                 '''
             }
         }
@@ -154,7 +141,7 @@ pipeline {
                     sh '''
                         set -eu
 
-                        echo "=== Checking Deployment Files ==="
+                        echo "Checking deployment files..."
 
                         test -f deploy/server/configs/ingestion.development.json
                         test -f deploy/server/configs/processing-consumer.dev.json
@@ -172,14 +159,14 @@ pipeline {
                         test -f deploy/server/clickhouse/001-normalized-events.sql
                         test -f deploy/gateway/envoy.yaml
 
-                        echo "=== Validating Docker Compose Configuration ==="
+                        echo "Validating Compose configuration..."
 
                         docker compose \
                             --env-file "$OBSERVA_ENV_FILE" \
                             -f "$COMPOSE_FILE" \
                             config --quiet
 
-                        echo "Deployment configuration validation passed."
+                        echo "Compose configuration is valid."
                     '''
                 }
             }
@@ -196,14 +183,10 @@ pipeline {
                     sh '''
                         set -eu
 
-                        echo "Building Observa Docker images..."
-
                         docker compose \
                             --env-file "$OBSERVA_ENV_FILE" \
                             -f "$COMPOSE_FILE" \
                             build --pull
-
-                        echo "Docker image build completed."
                     '''
                 }
             }
@@ -229,7 +212,7 @@ pipeline {
                             --wait \
                             --wait-timeout 300
 
-                        echo "Observa deployment command completed."
+                        echo "Deployment command completed."
                     '''
                 }
             }
@@ -246,14 +229,14 @@ pipeline {
                     sh '''
                         set -eu
 
-                        echo "=== Container Status ==="
+                        echo "Checking container status..."
 
                         docker compose \
                             --env-file "$OBSERVA_ENV_FILE" \
                             -f "$COMPOSE_FILE" \
                             ps
 
-                        echo "=== Envoy Gateway Readiness ==="
+                        echo "Checking Envoy gateway..."
 
                         curl \
                             --fail \
@@ -266,7 +249,7 @@ pipeline {
                             https://127.0.0.1:8443/health/ready
 
                         echo
-                        echo "Deployment verification passed."
+                        echo "Observa gateway readiness verified."
                     '''
                 }
             }
@@ -277,7 +260,6 @@ pipeline {
         success {
             echo """
                 Observa development deployment succeeded.
-
                 Commit: ${env.GIT_COMMIT_SHORT}
                 Build: ${env.BUILD_NUMBER}
             """
@@ -286,38 +268,25 @@ pipeline {
         failure {
             echo 'Observa pipeline failed. Collecting deployment diagnostics.'
 
-            node {
-                withCredentials([
-                    file(
-                        credentialsId: "${ENV_CREDENTIAL_ID}",
-                        variable: 'OBSERVA_ENV_FILE'
-                    )
-                ]) {
-                    sh '''
-                        set +e
+            withCredentials([
+                file(
+                    credentialsId: "${ENV_CREDENTIAL_ID}",
+                    variable: 'OBSERVA_ENV_FILE'
+                )
+            ]) {
+                sh '''
+                    echo "Deployment container status:"
 
-                        echo "=== Container Status ==="
-
-                        docker compose \
-                            --env-file "$OBSERVA_ENV_FILE" \
-                            -f "$COMPOSE_FILE" \
-                            ps -a
-
-                        echo "=== Recent Container Logs ==="
-
-                        docker compose \
-                            --env-file "$OBSERVA_ENV_FILE" \
-                            -f "$COMPOSE_FILE" \
-                            logs --tail=100
-
-                        exit 0
-                    '''
-                }
+                    docker compose \
+                        --env-file "$OBSERVA_ENV_FILE" \
+                        -f "$COMPOSE_FILE" \
+                        ps -a || true
+                '''
             }
         }
 
         always {
-            echo 'Observa pipeline execution finished.'
+            echo 'Pipeline execution finished.'
         }
     }
 }

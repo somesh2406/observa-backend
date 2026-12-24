@@ -18,7 +18,7 @@
     "enabled": true,
     "catalog_uri": "http://polaris:8181/api/catalog",
     "catalog_name": "polaris",
-    "warehouse": "observa",
+    "warehouse": "observa_development",
     "namespace": "observa",
     "table": "events",
     "client_id": "observa-processing-consumer",

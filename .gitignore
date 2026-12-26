@@ -21,3 +21,5 @@ Thumbs.db
 
 # Go workspace checksum file
 go.work.sum
+
+./server
